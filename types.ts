@@ -14,7 +14,7 @@ export type AspectRatio =
     | '1:8'
     | '8:1';
 export type EditorMode = 'inpaint' | 'outpaint' | 'revolve';
-export type ImageSize = '512' | '512px' | '1K' | '2K' | '4K';
+export type ImageSize = '512' | '512px' | '1K' | '2K' | '4K' | '8K';
 
 export type PartMediaResolutionLevelValue =
     | 'MEDIA_RESOLUTION_UNSPECIFIED'
@@ -125,6 +125,7 @@ export type ImageStyle =
     | 'Miniature';
 
 export type ImageModel =
+    | 'gemini-nano-banana-3'
     | 'gemini-nano-banana-2.1'
     | 'gemini-3.1-flash-image'
     | 'gemini-3-pro-image'
@@ -391,6 +392,7 @@ export interface SavedImageActualOutput {
     width: number;
     height: number;
     mimeType?: string | null;
+    hasAlpha?: boolean;
 }
 
 export interface ImageSidecarMetadata {

@@ -110,7 +110,9 @@ const getDataUrlExtension = (dataUrl: string): string =>
           ? 'jpg'
           : dataUrl.startsWith('data:image/webp')
             ? 'webp'
-            : 'png';
+            : dataUrl.startsWith('data:image/svg+xml')
+              ? 'svg'
+              : 'png';
 
 const buildGeneratedFilenameStem = (prefix: string): string => {
     const timestamp = formatLocalTimestamp(new Date());

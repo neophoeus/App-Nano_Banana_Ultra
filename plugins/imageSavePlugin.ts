@@ -17,6 +17,8 @@ import { registerGenerateRoutes } from './routes/generateRoutes';
 import { registerPromptRoutes } from './routes/promptRoutes';
 import { registerVideoRoutes } from './routes/videoRoutes';
 import { registerWorkspaceRoutes } from './routes/workspaceRoutes';
+import type { ImageModel } from '../types';
+import { MODEL_CAPABILITIES } from '../utils/modelCapabilities';
 import { normalizeImageSidecarMetadata } from '../utils/imageSidecarMetadata';
 import { embedImageMetadata } from './utils/imageMetadataEmbedder';
 
@@ -136,7 +138,7 @@ function registerMiddlewares(server: any, resolvedDir: string, options?: ImageSa
             }
 
             // Extract raw base64 from data URL
-            const match = data.match(/^data:image\/([\w+]+);base64,(.+)$/);
+            const match = data.match(/^data:image\/([\w.+-]+)(?:;[^,]*)?;base64,(.+)$/i);
             if (!match) {
                 sendJson(
                     res,
@@ -160,7 +162,12 @@ function registerMiddlewares(server: any, resolvedDir: string, options?: ImageSa
             const filePath = resolveSafeOutputFilePath(resolvedDir, safeFilename);
 
             let finalBuffer = buffer;
-            if (metadata && typeof metadata === 'object' && !safeFilename.includes('-thumbnail')) {
+            if (
+                metadata &&
+                typeof metadata === 'object' &&
+                !safeFilename.includes('-thumbnail') &&
+                imageDetails?.mimeType !== 'image/svg+xml'
+            ) {
                 try {
                     finalBuffer = embedImageMetadata(buffer, {
                         id: metadata.id || safeFilename,
@@ -200,26 +207,28 @@ function registerMiddlewares(server: any, resolvedDir: string, options?: ImageSa
             // F5: Write metadata sidecar JSON if provided
             if (metadata && typeof metadata === 'object') {
                 const jsonPath = resolveSidecarPath(filePath);
+                const rawMetadataModel = typeof metadata.model === 'string' ? metadata.model.trim() : '';
+                const modelSupportsNativeAlpha = Boolean(
+                    rawMetadataModel &&
+                        Object.prototype.hasOwnProperty.call(MODEL_CAPABILITIES, rawMetadataModel) &&
+                        MODEL_CAPABILITIES[rawMetadataModel as ImageModel]?.supportsNativeAlpha,
+                );
+                const actualOutput = imageDetails?.dimensions
+                    ? {
+                          width: imageDetails.dimensions.width,
+                          height: imageDetails.dimensions.height,
+                          mimeType: imageDetails.mimeType,
+                          ...(modelSupportsNativeAlpha && imageDetails.hasAlpha === true ? { hasAlpha: true } : {}),
+                      }
+                    : null;
                 const sidecar = normalizeImageSidecarMetadata({
                     ...metadata,
-                    actualOutput: imageDetails?.dimensions
-                        ? {
-                              width: imageDetails.dimensions.width,
-                              height: imageDetails.dimensions.height,
-                              mimeType: imageDetails.mimeType,
-                          }
-                        : null,
+                    actualOutput,
                     filename: safeFilename,
                     timestamp: new Date().toISOString(),
                 }) || {
                     ...metadata,
-                    actualOutput: imageDetails?.dimensions
-                        ? {
-                              width: imageDetails.dimensions.width,
-                              height: imageDetails.dimensions.height,
-                              mimeType: imageDetails.mimeType,
-                          }
-                        : null,
+                    actualOutput,
                     filename: safeFilename,
                     timestamp: new Date().toISOString(),
                 };
@@ -313,14 +322,27 @@ function registerMiddlewares(server: any, resolvedDir: string, options?: ImageSa
         try {
             const ext = path.extname(filePath).toLowerCase().replace('.', '');
             const mimeType =
-                ext === 'png' ? 'image/png' : ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'image/webp';
+                ext === 'png'
+                    ? 'image/png'
+                    : ext === 'jpg' || ext === 'jpeg'
+                      ? 'image/jpeg'
+                      : ext === 'svg'
+                        ? 'image/svg+xml'
+                        : 'image/webp';
             const fileBuffer = fs.readFileSync(filePath);
 
-            res.writeHead(200, {
+            const headers: Record<string, string | number> = {
                 'Content-Type': mimeType,
                 'Content-Length': fileBuffer.length,
                 ...(requestContext.requestId ? { 'X-NBU-Debug-Request-ID': requestContext.requestId } : {}),
-            });
+            };
+            if (mimeType === 'image/svg+xml') {
+                headers['Content-Security-Policy'] =
+                    "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
+                headers['X-Content-Type-Options'] = 'nosniff';
+            }
+
+            res.writeHead(200, headers);
             res.end(fileBuffer);
             logApiResponse(requestContext, 200, {
                 source: 'image-file',

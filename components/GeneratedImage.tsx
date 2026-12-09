@@ -116,6 +116,17 @@ const resolveStageOverflowActionClassName = (action: StageTopRightAction) =>
 const resolveStageOverflowChipClassName = (chip: StageTopRightChip) =>
     `inline-flex w-fit items-center rounded-full border px-2 py-1 text-[10px] font-semibold leading-none whitespace-nowrap ${stageTopRightOverflowChipClassNameByTone[chip.tone]}`;
 
+const StageFrame: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+    <div className="mx-auto flex h-full min-h-0 w-full flex-1 items-center justify-center">
+        <div
+            data-testid="generated-image-stage-frame"
+            className="relative aspect-square w-full max-w-full max-h-full xl:h-auto xl:w-full xl:max-h-full xl:max-w-full"
+        >
+            {children}
+        </div>
+    </div>
+);
+
 const GeneratedImage: React.FC<GeneratedImageProps> = ({
     imageUrls,
     isLoading,
@@ -133,6 +144,7 @@ const GeneratedImage: React.FC<GeneratedImageProps> = ({
     const resolvedBatchSize = batchSize ?? settings?.batchSize;
 
     const t = (key: string) => getTranslation(currentLanguage, key);
+    const [showAlphaCheckerboard, setShowAlphaCheckerboard] = React.useState(false);
 
     const activeImage = selectedImageUrl || (imageUrls.length > 0 ? imageUrls[0] : '');
     const displayImage = activeImage;
@@ -162,17 +174,6 @@ const GeneratedImage: React.FC<GeneratedImageProps> = ({
     };
 
     const getTranslatedMode = (mode: string) => resolveGenerationModeLabel(mode, t);
-
-    const StageFrame = ({ children }: { children: React.ReactNode }) => (
-        <div className="mx-auto flex h-full min-h-0 w-full flex-1 items-center justify-center">
-            <div
-                data-testid="generated-image-stage-frame"
-                className="relative aspect-square w-full max-w-full max-h-full xl:h-auto xl:w-full xl:max-h-full xl:max-w-full"
-            >
-                {children}
-            </div>
-        </div>
-    );
 
     const StageTopRightCluster = () => {
         if (!stageTopRight || !activeImage) {
@@ -431,11 +432,37 @@ const GeneratedImage: React.FC<GeneratedImageProps> = ({
                 <div className="nbu-stage-surface relative h-full w-full group shadow-2xl">
                     <StageTopRightCluster />
 
+                    <button
+                        type="button"
+                        data-testid="stage-alpha-checkerboard-toggle"
+                        aria-pressed={showAlphaCheckerboard}
+                        data-active={showAlphaCheckerboard ? 'true' : 'false'}
+                        onClick={() => setShowAlphaCheckerboard((prev) => !prev)}
+                        title={t('alphaCheckerboardToggle')}
+                        className={`absolute bottom-3 left-3 z-30 inline-flex h-7 items-center gap-1 rounded-full border px-2.5 text-[11px] font-semibold transition-colors sm:bottom-4 sm:left-4 ${
+                            showAlphaCheckerboard
+                                ? 'border-amber-500 bg-amber-300 text-slate-950 dark:border-amber-400 dark:bg-amber-400 dark:text-slate-950'
+                                : 'border-gray-300 bg-gray-200/90 text-gray-800 hover:border-gray-400 hover:bg-gray-300 dark:border-gray-600 dark:bg-gray-800/90 dark:text-gray-100 dark:hover:border-gray-500'
+                        }`}
+                    >
+                        {t('alphaCheckerboardToggle')}
+                    </button>
+
                     <img
                         src={displayImage || activeImage || undefined}
                         alt={t('stageGeneratedImageAlt')}
                         className={`h-full w-full object-contain transition-transform duration-700 ease-out ${onOpenViewer ? 'cursor-zoom-in' : ''}`}
-                        style={{ transform: 'scale(1)' }}
+                        style={{
+                            transform: 'scale(1)',
+                            ...(showAlphaCheckerboard
+                                ? {
+                                      backgroundImage:
+                                          'linear-gradient(45deg, rgba(148, 163, 184, 0.25) 25%, transparent 25%, transparent 75%, rgba(148, 163, 184, 0.25) 75%, rgba(148, 163, 184, 0.25)), linear-gradient(45deg, rgba(148, 163, 184, 0.25) 25%, transparent 25%, transparent 75%, rgba(148, 163, 184, 0.25) 75%, rgba(148, 163, 184, 0.25))',
+                                      backgroundSize: '20px 20px',
+                                      backgroundPosition: '0 0, 10px 10px',
+                                  }
+                                : {}),
+                        }}
                         onClick={() => {
                             onOpenViewer?.();
                         }}

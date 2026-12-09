@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { IMAGE_MODELS, MODEL_CAPABILITIES } from '../constants';
+import { resolveFallbackModelSize } from '../utils/modelCapabilities';
 import { Language } from '../utils/translations';
 import { AspectRatio, ImageModel, ImageSize, ImageStyle, VideoReferenceItem, WorkspaceSettingsDraft } from '../types';
 import BatchSelector from './BatchSelector';
@@ -216,7 +217,7 @@ export default function WorkspacePickerSheet({
             ) {
                 nextDraft = {
                     ...nextDraft,
-                    imageSize: nextDraftCapability.supportedSizes[0],
+                    imageSize: resolveFallbackModelSize(nextDraftCapability, nextDraft.imageSize),
                 };
             }
 
@@ -243,6 +244,9 @@ export default function WorkspacePickerSheet({
     }
 
     const getModelLabel = (model: ImageModel) => {
+        if (model === 'gemini-nano-banana-3') {
+            return t('modelGeminiNanoBanana3');
+        }
         if (model === 'gemini-nano-banana-2.1') {
             return t('modelGeminiNanoBanana21');
         }
@@ -261,6 +265,9 @@ export default function WorkspacePickerSheet({
     const getModelTitleLabel = (model: ImageModel) => getModelLabel(model).replace(` (${model})`, '');
 
     const getModelSupportLabel = (model: ImageModel) => {
+        if (MODEL_CAPABILITIES[model].supportsCreativeDirectives) {
+            return t('workspacePickerModelSupportNanoBanana3');
+        }
         if (MODEL_CAPABILITIES[model].supportsImageSearch) {
             return t('workspacePickerModelSupportImageSearch');
         }
@@ -445,6 +452,7 @@ export default function WorkspacePickerSheet({
                                         }
                                         currentLanguage={currentLanguage}
                                         supportedSizes={settingsDraftCapability.supportedSizes}
+                                        nativeSizes={settingsDraftCapability.nativeSizes}
                                         label=""
                                     />
                                 </div>
@@ -539,6 +547,7 @@ export default function WorkspacePickerSheet({
                     }}
                     currentLanguage={currentLanguage}
                     supportedSizes={capability.supportedSizes.length > 0 ? capability.supportedSizes : undefined}
+                    nativeSizes={capability.nativeSizes}
                     label=""
                 />
             );

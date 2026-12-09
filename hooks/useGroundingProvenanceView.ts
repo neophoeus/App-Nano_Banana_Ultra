@@ -55,6 +55,7 @@ const OUTPUT_DIMENSION_SIZE_LABELS: Record<string, string> = {
     '1024x1024': '1K',
     '2048x2048': '2K',
     '4096x4096': '4K',
+    '8192x8192': '8K',
 };
 const EMPTY_GROUNDING_SOURCES: NonNullable<GroundingMetadata['sources']> = [];
 const EMPTY_GROUNDING_SUPPORTS: NonNullable<GroundingMetadata['supports']> = [];

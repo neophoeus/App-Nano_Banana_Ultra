@@ -9,12 +9,33 @@ import { PromptReferenceChips } from '../components/PromptReferenceChips';
 
 describe('Official Gemini Nano Banana Spec Alignment', () => {
     describe('Resolution 512px normalization', () => {
-        it('includes 512px and 512 in VALID_IMAGE_SIZES', () => {
+        it('includes 512px, 512, 1K, 2K, 4K, and 8K in VALID_IMAGE_SIZES', () => {
             expect(VALID_IMAGE_SIZES.has('512px')).toBe(true);
             expect(VALID_IMAGE_SIZES.has('512')).toBe(true);
             expect(VALID_IMAGE_SIZES.has('1K')).toBe(true);
             expect(VALID_IMAGE_SIZES.has('2K')).toBe(true);
             expect(VALID_IMAGE_SIZES.has('4K')).toBe(true);
+            expect(VALID_IMAGE_SIZES.has('8K')).toBe(true);
+        });
+
+        it('passes 8K through buildImageRequestConfig on gemini-nano-banana-3 and rejects 8K on 2.1', () => {
+            const config8k = serverBuildImageRequestConfig('gemini-nano-banana-3', {
+                imageSize: '8K',
+                aspectRatio: '1:1',
+            });
+            expect((config8k.requestConfig as any).imageConfig?.imageSize).toBe('8K');
+            expect(
+                serverValidateCapabilityRequest('gemini-nano-banana-3', {
+                    imageSize: '8K',
+                    aspectRatio: '1:1',
+                }),
+            ).toBeNull();
+            expect(
+                serverValidateCapabilityRequest('gemini-nano-banana-2.1', {
+                    imageSize: '8K',
+                    aspectRatio: '1:1',
+                }),
+            ).toMatch(/does not support image size 8K/i);
         });
 
         it('normalizes 512 to 512px in server buildImageRequestConfig', () => {
@@ -58,6 +79,13 @@ describe('Official Gemini Nano Banana Spec Alignment', () => {
         });
 
         it('configures Flash models with supportsVideo true and maxStyles 0', () => {
+            const nb3 = MODEL_CAPABILITIES['gemini-nano-banana-3'];
+            expect(nb3.maxStyles).toBe(0);
+            expect(nb3.supportsVideo).toBe(true);
+            expect(nb3.supportedSizes).toEqual(['1K', '2K', '4K', '8K']);
+            expect(nb3.nativeSizes).toEqual(['1K', '2K']);
+            expect(nb3.preferredSize).toBe('2K');
+
             const flash21 = MODEL_CAPABILITIES['gemini-nano-banana-2.1'];
             expect(flash21.maxStyles).toBe(0);
             expect(flash21.supportsVideo).toBe(true);

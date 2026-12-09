@@ -74,7 +74,7 @@ export function logApiResponse(
     });
 }
 
-export const DEFAULT_MAX_JSON_BODY_BYTES = 50 * 1024 * 1024;
+export const DEFAULT_MAX_JSON_BODY_BYTES = 120 * 1024 * 1024;
 
 const isLoopbackHostname = (hostname: string): boolean => {
     const normalized = hostname.trim().toLowerCase();
@@ -188,6 +188,7 @@ export function readJsonBody<T>(
                     `JSON request body exceeds maximum allowed size (${maxBytes} bytes).`,
                 );
                 (payloadTooLargeError as any).statusCode = 413;
+                chunks.length = 0;
                 reject(payloadTooLargeError);
                 return;
             }

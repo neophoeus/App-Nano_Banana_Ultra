@@ -55,8 +55,8 @@ export function supportsModelPerPartMediaResolution(model?: string | null): bool
         return false;
     }
 
-    // Gemini 3 and Gemini 4 family models support per-part media resolution
-    return /^(gemini-3|gemini-4|gemini-nano-banana-2)/i.test(normalizedModel);
+    // Gemini 3, Gemini 4, and Nano Banana family models support per-part media resolution
+    return /^(gemini-3|gemini-4|gemini-nano-banana-2|gemini-nano-banana-3)/i.test(normalizedModel);
 }
 
 export function resolveRoleMediaResolution(params: {
@@ -80,7 +80,7 @@ export function resolveRoleMediaResolution(params: {
 
             case 'edit':
             case 'source':
-                return normalizedSize === '4K'
+                return normalizedSize === '4K' || normalizedSize === '8K'
                     ? { level: PART_MEDIA_RESOLUTION_LEVEL.HIGH }
                     : { level: PART_MEDIA_RESOLUTION_LEVEL.MEDIUM };
 
@@ -107,7 +107,7 @@ export function resolveRoleMediaResolution(params: {
 
         case 'edit':
         case 'source':
-            return normalizedSize === '4K'
+            return normalizedSize === '4K' || normalizedSize === '8K'
                 ? { level: PART_MEDIA_RESOLUTION_LEVEL.ULTRA_HIGH }
                 : { level: PART_MEDIA_RESOLUTION_LEVEL.HIGH };
 

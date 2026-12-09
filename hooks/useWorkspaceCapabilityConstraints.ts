@@ -1,6 +1,7 @@
 import { Dispatch, SetStateAction, useEffect } from 'react';
 import { ModelCapability } from '../constants';
 import { AspectRatio, ImageSize, OutputFormat, ThinkingLevel, VideoReferenceItem } from '../types';
+import { resolveFallbackModelSize } from '../utils/modelCapabilities';
 
 type UseWorkspaceCapabilityConstraintsArgs = {
     capability: ModelCapability;
@@ -55,7 +56,7 @@ export function useWorkspaceCapabilityConstraints({
 }: UseWorkspaceCapabilityConstraintsArgs) {
     useEffect(() => {
         if (capability.supportedSizes.length > 0 && !capability.supportedSizes.includes(imageSize)) {
-            setImageSize(capability.supportedSizes.includes('1K') ? '1K' : capability.supportedSizes[0]);
+            setImageSize(resolveFallbackModelSize(capability, imageSize));
         }
 
         if (

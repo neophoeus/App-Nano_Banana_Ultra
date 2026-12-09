@@ -2607,7 +2607,7 @@ test.describe('workspace restore flows', () => {
         const savedFilename = persistedState?.generatedTurn?.savedFilename;
         const thumbnailSavedFilename = persistedState?.generatedTurn?.thumbnailSavedFilename;
 
-        expect(savedFilename).toMatch(/^gemini-nano-banana-2\.1_\d{8}-\d{6}_01-[a-z0-9]{8}_txt2img\.png$/);
+        expect(savedFilename).toMatch(/^gemini-nano-banana-3_\d{8}-\d{6}_01-[a-z0-9]{8}_txt2img\.png$/);
         expect(thumbnailSavedFilename).toBe(`${String(savedFilename).replace(/\.[^.]+$/, '')}-thumbnail.jpg`);
 
         const savedImagePath = resolvePlaywrightAppPath('output-test', String(savedFilename));
@@ -2622,7 +2622,7 @@ test.describe('workspace restore flows', () => {
         expect(sidecar).toEqual(
             expect.objectContaining({
                 filename: savedFilename,
-                model: 'gemini-nano-banana-2.1',
+                model: 'gemini-nano-banana-3',
                 generationMode: 'Text to Image',
                 batchResultIndex: 0,
             }),
@@ -4494,7 +4494,7 @@ test.describe('workspace restore flows', () => {
             name: 'batches/editor-queued-job',
             displayName: 'Editor queue job',
             state: 'JOB_STATE_PENDING',
-            model: 'gemini-nano-banana-2.1',
+            model: 'gemini-nano-banana-3',
             createTime: '2025-04-02T09:20:00.000Z',
             updateTime: '2025-04-02T09:20:00.000Z',
         };
@@ -4540,7 +4540,7 @@ test.describe('workspace restore flows', () => {
 
         await expect.poll(() => queuedBatchRequestBody).not.toBeNull();
         expect(queuedBatchRequestBody).toMatchObject({
-            model: 'gemini-nano-banana-2.1',
+            model: 'gemini-nano-banana-3',
             executionMode: 'queued-batch-job',
             requestCount: 1,
         });

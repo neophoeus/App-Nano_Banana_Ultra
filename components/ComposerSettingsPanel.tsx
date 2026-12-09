@@ -22,6 +22,7 @@ import {
     VideoReferenceItem,
 } from '../types';
 import { PromptReferenceChips, PromptReferencedBadges } from './PromptReferenceChips';
+import NanoBananaCreativeDirectivesBar from './NanoBananaCreativeDirectivesBar';
 
 const PROMPT_FONT_SIZE_STORAGE_KEY = 'nbu_prompt_font_size';
 const DEFAULT_PROMPT_FONT_SIZE = 14;
@@ -1298,6 +1299,14 @@ function ComposerSettingsPanel({
                                 disabled={isActionLocked}
                                 imageModel={imageModel}
                             />
+                            {capability.supportsCreativeDirectives && (
+                                <NanoBananaCreativeDirectivesBar
+                                    prompt={prompt}
+                                    onPromptChange={onPromptChange}
+                                    currentLanguage={currentLanguage}
+                                    disabled={isActionLocked || isEnhancingPrompt}
+                                />
+                            )}
                             <div
                                 className="relative overflow-hidden rounded-[26px] border nbu-composer-dock-textarea transition-all focus-within:border-amber-400/90 focus-within:ring-4 focus-within:ring-amber-100/70 dark:focus-within:border-amber-400/50 dark:focus-within:ring-amber-500/10 xl:flex xl:flex-1 xl:flex-col xl:min-h-[220px]"
                                 style={promptOverlaySpacingStyle}

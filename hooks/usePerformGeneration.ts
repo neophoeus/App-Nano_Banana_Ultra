@@ -45,6 +45,7 @@ import {
 import { buildStyleTransferPrompt } from '../utils/styleRegistry';
 
 const MODEL_TRANSLATION_KEYS: Record<ImageModel, string> = {
+    'gemini-nano-banana-3': 'modelGeminiNanoBanana3',
     'gemini-nano-banana-2.1': 'modelGeminiNanoBanana21',
     'gemini-3.1-flash-image': 'modelGemini31Flash',
     'gemini-3.1-flash-lite-image': 'modelGemini31FlashLite',
@@ -135,9 +136,10 @@ async function persistResultParts(
                 };
             }
 
+            const partPrefix = imagePart.kind === 'output-image' ? `${options.prefix}-layer` : `${options.prefix}-thought`;
             const savedPath = await saveImageToLocal(
                 imagePart.imageUrl,
-                `${options.prefix}-thought`,
+                partPrefix,
                 {
                     ...(options.baseSidecarMetadata || {}),
                     kind: imagePart.kind,

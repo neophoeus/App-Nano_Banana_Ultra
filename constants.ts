@@ -22,7 +22,7 @@ export const ASPECT_RATIOS: { value: AspectRatio; labelKey: string; iconClass: s
     { value: '8:1', labelKey: 'ratioPanorama', iconClass: 'aspect-[8/1]' },
 ];
 
-export const IMAGE_SIZES: ImageSize[] = ['512', '1K', '2K', '4K'];
+export const IMAGE_SIZES: ImageSize[] = ['512', '1K', '2K', '4K', '8K'];
 
 export const OUTPUT_FORMATS: Array<{ value: OutputFormat; labelKey: string }> = [
     { value: 'images-and-text', labelKey: 'outputFormatImagesAndText' },

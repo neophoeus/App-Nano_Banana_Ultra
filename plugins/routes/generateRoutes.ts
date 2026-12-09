@@ -47,7 +47,12 @@ import {
     supportsModelPerPartMediaResolution,
 } from '../utils/mediaResolution';
 import { extractGroundingDetails } from '../utils/groundingExtraction';
-import { extractImageDimensionsFromBase64, getImageArea, type ImageDimensions } from '../utils/imageDimensions';
+import {
+    extractImageDimensionsFromBase64,
+    extractImageHasAlphaFromBase64,
+    getImageArea,
+    type ImageDimensions,
+} from '../utils/imageDimensions';
 import { buildGenerateParts, normalizeReferenceImages, resolveInlineImageInput } from '../utils/imageReferences';
 import { PROMPT_TOOL_PRIMARY_MODEL, identifyBlockKeywords } from '../utils/promptHelpers';
 import { buildImageRequestConfig, validateCapabilityRequest } from '../utils/requestConfig';
@@ -164,6 +169,7 @@ type ExtractedImageResultPart = {
     imageUrl: string;
     mimeType: string;
     imageDimensions: ImageDimensions | null;
+    imageHasAlpha?: boolean;
     candidateIndex: number;
     partIndex: number;
 };
@@ -186,6 +192,7 @@ type ExtractedResponseSummary = {
     resultParts?: ResultPart[];
     imageMimeType?: string;
     imageDimensions?: ImageDimensions | null;
+    imageHasAlpha?: boolean;
     imagePartCount: number;
     thoughtImagePartCount: number;
     outputImagePartCount: number;
@@ -198,6 +205,7 @@ export type ExtractedGeneratedContent = {
     resultParts?: ResultPart[];
     imageMimeType?: string;
     imageDimensions?: ImageDimensions | null;
+    imageHasAlpha?: boolean;
     thoughtSignaturePresent: boolean;
     thoughtSignature?: string;
     promptBlockReason?: string;
@@ -514,6 +522,7 @@ const extractResponsePartsFromCandidates = (candidates: NormalizedGeneratedRespo
                 imageUrl: `data:${mimeType};base64,${part.inlineData.data}`,
                 mimeType,
                 imageDimensions: extractImageDimensionsFromBase64(part.inlineData.data, mimeType),
+                imageHasAlpha: extractImageHasAlphaFromBase64(part.inlineData.data, mimeType),
                 candidateIndex,
                 partIndex,
             });
@@ -556,16 +565,6 @@ const summarizeExtractedResponseParts = (parts: ExtractedResponsePart[]): Extrac
             if (candidateArea > bestArea) {
                 return candidate;
             }
-            if (candidateArea === bestArea && candidate.candidateIndex > bestCandidate.candidateIndex) {
-                return candidate;
-            }
-            if (
-                candidateArea === bestArea &&
-                candidate.candidateIndex === bestCandidate.candidateIndex &&
-                candidate.partIndex > bestCandidate.partIndex
-            ) {
-                return candidate;
-            }
 
             return bestCandidate;
         },
@@ -579,6 +578,7 @@ const summarizeExtractedResponseParts = (parts: ExtractedResponsePart[]): Extrac
         resultParts: parts.length > 0 ? parts.map((part) => toPublicResultPart(part)) : undefined,
         imageMimeType: selectedImage?.mimeType,
         imageDimensions: selectedImage?.imageDimensions,
+        imageHasAlpha: selectedImage?.imageHasAlpha,
         imagePartCount: imageCandidates.length,
         thoughtImagePartCount: imageCandidates.filter((part) => part.kind === 'thought-image').length,
         outputImagePartCount: outputImageCandidates.length,
@@ -621,6 +621,7 @@ const buildExtractedGeneratedContent = ({
         resultParts: summary.resultParts,
         imageMimeType: summary.imageMimeType,
         imageDimensions: summary.imageDimensions,
+        imageHasAlpha: summary.imageHasAlpha,
         thoughtSignaturePresent,
         thoughtSignature,
         promptBlockReason,
@@ -798,7 +799,7 @@ function validateInteractiveGenerateRequest(
           videoMimeType?: string;
       }
     | ValidationErrorResult {
-    const model = String(body.model || 'gemini-nano-banana-2.1');
+    const model = String(body.model || 'gemini-nano-banana-3');
 
     if (!VALID_IMAGE_MODELS.has(model as ImageModel)) {
         logApiError(routePath, new Error('Unsupported model'), { model }, requestContext);
@@ -999,6 +1000,7 @@ function buildGeneratedResponsePayload(
     rawResponse?: unknown,
 ): GeneratedResponsePayload {
     const tokenUsage = extractUsageMetadata(rawResponse);
+    const modelSupportsNativeAlpha = Boolean(MODEL_CAPABILITIES[model as ImageModel]?.supportsNativeAlpha);
     return {
         imageUrl: extracted.imageUrl,
         text: extracted.text,
@@ -1018,6 +1020,7 @@ function buildGeneratedResponsePayload(
                       width: extracted.imageDimensions.width,
                       height: extracted.imageDimensions.height,
                       mimeType: extracted.imageMimeType || 'image/png',
+                      ...(modelSupportsNativeAlpha && extracted.imageHasAlpha === true ? { hasAlpha: true } : {}),
                   }
                 : null,
             tokenUsage: tokenUsage || undefined,
@@ -1281,7 +1284,7 @@ export function registerGenerateRoutes(server: any, { getAIClient, resolvedDir }
             const body = await readJsonBody<ImageGenerateBody>(req);
             logApiRequest(requestContext, {
                 source: 'generation',
-                model: String(body.model || 'gemini-nano-banana-2.1'),
+                model: String(body.model || 'gemini-nano-banana-3'),
                 executionMode: body.executionMode || 'single-turn',
                 outputFormat: body.outputFormat || 'images-only',
                 hasConversationContext: Boolean(body.conversationContext),
@@ -1446,7 +1449,7 @@ export function registerGenerateRoutes(server: any, { getAIClient, resolvedDir }
             const body = await readJsonBody<ImageGenerateBody>(req);
             logApiRequest(requestContext, {
                 source: 'generation',
-                model: String(body.model || 'gemini-nano-banana-2.1'),
+                model: String(body.model || 'gemini-nano-banana-3'),
                 executionMode: body.executionMode || 'single-turn',
                 outputFormat: body.outputFormat || 'images-only',
                 hasConversationContext: Boolean(body.conversationContext),

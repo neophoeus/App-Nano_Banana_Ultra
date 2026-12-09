@@ -215,6 +215,18 @@ describe('workspaceSnapshotState', () => {
             executionMode: 'single-turn',
         });
 
+        const nanoBanana3Turn = buildHistoryTurn({
+            model: 'gemini-nano-banana-3',
+            size: '8K',
+            metadata: {},
+        });
+
+        expect(buildWorkspaceComposerStateFromHistoryItem(nanoBanana3Turn)).toMatchObject({
+            imageModel: 'gemini-nano-banana-3',
+            imageSize: '8K',
+            thinkingLevel: 'medium',
+        });
+
         const nanoBanana21Turn = buildHistoryTurn({
             model: 'gemini-nano-banana-2.1',
             metadata: {},

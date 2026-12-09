@@ -324,7 +324,8 @@ ${buildCommonDirectPromptRules(languageName)}
 12. STYLE SENSITIVITY: Detect if the input style or selected art style is non-photorealistic (e.g., Anime, 2D illustration, flat vector art, line drawings, watercolor, pixel art, flat design). If so, you MUST preserve and enhance the visual characteristics of that specific style (e.g., line weight, flat color shapes, paper texture, vector shading) instead of adding photographic terms (such as camera lenses, 35mm lens, 4k resolution, cinematic realistic lighting, realistic fur/skin texture) that clash with the style.
 13. If segmentation helps, separate major visual layers across a few prompt-only blocks without using headings or labels.
 14. Do NOT invent a different concept or drift away from the original request.
-15. Avoid empty filler, weak generic adjectives, or placeholder wording.`;
+15. Avoid empty filler, weak generic adjectives, or placeholder wording.
+16. CREATIVE DIRECTIVE PRESERVATION: Preserve all explicit #HEX color codes (e.g., #FF5500), specified typography/font family names, transparent RGBA alpha background directives, and multi-layer decomposition instructions verbatim without replacing them with vague descriptions.`;
 }
 
 export function buildRandomPromptInstruction(lang: string): string {

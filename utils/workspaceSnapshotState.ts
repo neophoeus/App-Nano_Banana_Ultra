@@ -80,7 +80,7 @@ export const buildWorkspaceComposerStateFromHistoryItem = (item: GeneratedImage)
         temperature: typeof item.metadata?.temperature === 'number' ? item.metadata.temperature : 1,
         thinkingLevel:
             (item.metadata?.thinkingLevel as ThinkingLevel) ||
-            (model === 'gemini-nano-banana-2.1'
+            (model === 'gemini-nano-banana-3' || model === 'gemini-nano-banana-2.1'
                 ? 'medium'
                 : model === 'gemini-3.1-flash-image' || model === 'gemini-3.1-flash-lite-image'
                   ? 'minimal'

@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { WORKSPACE_OVERLAY_Z_INDEX } from '../constants/workspaceOverlays';
 import { ViewerComposerSettingsSnapshot } from '../types';
 import { sanitizeSensitiveDisplayText } from '../utils/inlineImageDisplay';
@@ -8,6 +8,12 @@ import { useOverlayFocusTrap } from '../hooks/useOverlayFocusTrap';
 import { useOverlayScrollLock } from '../hooks/useOverlayScrollLock';
 
 type SessionHintEntry = [string, unknown];
+
+export type ViewerOutputLayerItem = {
+    sequence: number;
+    imageUrl: string;
+    mimeType: string;
+};
 
 type ViewerMetadataItem = {
     key: string;
@@ -21,6 +27,7 @@ type WorkspaceViewerOverlayProps = {
     activeViewerImage: string;
     activeViewerIsFresh?: boolean;
     generatedImageCount: number;
+    outputLayers?: ViewerOutputLayerItem[];
     prompt: string;
     metadataItems?: ViewerMetadataItem[];
     metadataStateMessage?: string | null;
@@ -43,6 +50,7 @@ export default function WorkspaceViewerOverlay({
     activeViewerImage,
     activeViewerIsFresh = false,
     generatedImageCount,
+    outputLayers = [],
     prompt,
     metadataItems = [],
     metadataStateMessage = null,
@@ -60,7 +68,19 @@ export default function WorkspaceViewerOverlay({
 }: WorkspaceViewerOverlayProps) {
     const dialogRef = useRef<HTMLDivElement>(null);
     const closeButtonRef = useRef<HTMLButtonElement>(null);
-    const displayViewerImage = activeViewerImage;
+    const [showAlphaCheckerboard, setShowAlphaCheckerboard] = useState(false);
+    const [selectedLayerIndex, setSelectedLayerIndex] = useState(0);
+
+    useEffect(() => {
+        setSelectedLayerIndex(0);
+    }, [isOpen, activeViewerImage, outputLayers]);
+
+    const safeLayerIndex =
+        outputLayers.length > 1 && selectedLayerIndex >= 0 && selectedLayerIndex < outputLayers.length
+            ? selectedLayerIndex
+            : 0;
+    const displayViewerImage =
+        outputLayers.length > 1 ? outputLayers[safeLayerIndex]?.imageUrl || activeViewerImage : activeViewerImage;
     useOverlayEscapeDismiss(isOpen && Boolean(activeViewerImage), onClose);
     useOverlayFocusTrap(dialogRef, {
         isEnabled: isOpen && Boolean(activeViewerImage),
@@ -158,9 +178,61 @@ export default function WorkspaceViewerOverlay({
                             </>
                         )}
 
+                        <button
+                            type="button"
+                            data-testid="viewer-alpha-checkerboard-toggle"
+                            aria-pressed={showAlphaCheckerboard}
+                            data-active={showAlphaCheckerboard ? 'true' : 'false'}
+                            onClick={() => setShowAlphaCheckerboard((prev) => !prev)}
+                            className={`absolute bottom-3 left-3 z-20 inline-flex items-center rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors sm:bottom-4 sm:left-4 ${
+                                showAlphaCheckerboard
+                                    ? 'border-amber-500 bg-amber-300 text-slate-950 dark:border-amber-400 dark:bg-amber-400 dark:text-slate-950'
+                                    : 'border-slate-300/80 bg-white/88 text-slate-700 hover:border-slate-400 hover:bg-white dark:border-white/15 dark:bg-black/60 dark:text-white/90 dark:hover:bg-black/80'
+                            }`}
+                        >
+                            {t('alphaCheckerboardToggle')}
+                        </button>
+
+                        {outputLayers.length > 1 && (
+                            <div
+                                data-testid="viewer-output-layers-strip"
+                                className="absolute bottom-3 left-1/2 z-20 flex -translate-x-1/2 items-center gap-1.5 rounded-full border border-slate-300/80 bg-white/92 px-2 py-1 shadow-lg backdrop-blur-sm dark:border-white/15 dark:bg-slate-950/88 sm:bottom-4"
+                            >
+                                {outputLayers.map((layer, index) => {
+                                    const isActiveLayer = safeLayerIndex === index;
+                                    return (
+                                        <button
+                                            key={`${layer.sequence}-${index}`}
+                                            type="button"
+                                            data-testid={`viewer-output-layer-${index}`}
+                                            aria-pressed={isActiveLayer}
+                                            onClick={() => setSelectedLayerIndex(index)}
+                                            className={`rounded-full px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                                                isActiveLayer
+                                                    ? 'bg-amber-500 text-slate-950 dark:bg-amber-400'
+                                                    : 'text-slate-600 hover:bg-slate-200/70 dark:text-slate-300 dark:hover:bg-slate-800'
+                                            }`}
+                                        >
+                                            {t('viewerLayerLabel').replace('{0}', String(index + 1))}
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        )}
+
                         <img
                             src={displayViewerImage || activeViewerImage}
                             alt={displayPrompt || t('workspaceViewerImageAlt')}
+                            style={
+                                showAlphaCheckerboard
+                                    ? {
+                                          backgroundImage:
+                                              'linear-gradient(45deg, rgba(148, 163, 184, 0.28) 25%, transparent 25%, transparent 75%, rgba(148, 163, 184, 0.28) 75%, rgba(148, 163, 184, 0.28)), linear-gradient(45deg, rgba(148, 163, 184, 0.28) 25%, transparent 25%, transparent 75%, rgba(148, 163, 184, 0.28) 75%, rgba(148, 163, 184, 0.28))',
+                                          backgroundSize: '20px 20px',
+                                          backgroundPosition: '0 0, 10px 10px',
+                                      }
+                                    : undefined
+                            }
                             className="max-h-full max-w-full rounded-[24px] border border-white/70 object-contain shadow-[0_24px_80px_rgba(15,23,42,0.22)] dark:border-white/10 dark:shadow-2xl"
                         />
                     </div>

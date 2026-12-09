@@ -176,6 +176,9 @@ export function useComposerSettingsPanelProps({
 }: UseComposerSettingsPanelPropsArgs): ComposerSettingsPanelProps {
     const getModelLabel = useCallback(
         (model: ImageModel) => {
+            if (model === 'gemini-nano-banana-3') {
+                return t('modelGeminiNanoBanana3');
+            }
             if (model === 'gemini-nano-banana-2.1') {
                 return t('modelGeminiNanoBanana21');
             }

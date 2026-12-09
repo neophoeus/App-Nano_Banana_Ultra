@@ -308,7 +308,7 @@ export function registerBatchRoutes(server: any, { getAIClient, resolvedDir }: R
         try {
             const ai = getAIClient(BATCH_CLIENT_OPTIONS);
             const body = await readJsonBody<BatchCreateBody>(req);
-            const model = String(body.model || 'gemini-nano-banana-2.1');
+            const model = String(body.model || 'gemini-nano-banana-3');
             const displayName = body.displayName || `${model}-queued-${new Date().toISOString()}`;
             logApiRequest(requestContext, {
                 source: 'batch',

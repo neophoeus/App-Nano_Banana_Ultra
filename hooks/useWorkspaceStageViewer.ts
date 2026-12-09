@@ -1,8 +1,9 @@
 import { Dispatch, ReactNode, SetStateAction, useCallback, useMemo } from 'react';
 import type GeneratedImageStage from '../components/GeneratedImage';
 import type WorkspaceViewerOverlay from '../components/WorkspaceViewerOverlay';
+import type { ViewerOutputLayerItem } from '../components/WorkspaceViewerOverlay';
 import { StageTopRightAction, StageTopRightChip } from '../components/GeneratedImage';
-import { ImageModel, ViewerComposerSettingsSnapshot } from '../types';
+import { ImageModel, ResultImagePart, ResultPart, ViewerComposerSettingsSnapshot } from '../types';
 import { StageTopRightLayoutBucket, useStageTopRightLayoutBucket } from './useStageTopRightLayoutBucket';
 import { Language, getTranslation } from '../utils/translations';
 
@@ -208,6 +209,7 @@ type UseWorkspaceStageViewerArgs = {
     setIsViewerOpen: Dispatch<SetStateAction<boolean>>;
     isGenerating: boolean;
     showStageGeneratingState?: boolean;
+    activeResultParts?: ResultPart[] | null;
     viewerItems?: ViewerHistoryItem[];
     viewerSelectedHistoryId?: string | null;
     onSelectViewerItem?: (historyId: string) => void;
@@ -256,6 +258,7 @@ export function useWorkspaceStageViewer({
     setIsViewerOpen,
     isGenerating,
     showStageGeneratingState = isGenerating,
+    activeResultParts = null,
     viewerItems = [],
     viewerSelectedHistoryId = null,
     onSelectViewerItem,
@@ -395,6 +398,20 @@ export function useWorkspaceStageViewer({
         [onSelectViewerItem, viewerItems, viewerSelectedHistoryId],
     );
 
+    const outputLayers = useMemo<ViewerOutputLayerItem[]>(() => {
+        if (!Array.isArray(activeResultParts) || activeResultParts.length === 0) {
+            return [];
+        }
+
+        return activeResultParts
+            .filter((part): part is ResultImagePart => part.kind === 'output-image' && Boolean(part.imageUrl))
+            .map((part) => ({
+                sequence: part.sequence,
+                imageUrl: part.imageUrl,
+                mimeType: part.mimeType,
+            }));
+    }, [activeResultParts]);
+
     const workspaceViewerOverlayProps = useMemo(
         () =>
             ({
@@ -403,6 +420,7 @@ export function useWorkspaceStageViewer({
                 activeViewerImage,
                 activeViewerIsFresh: activeViewerHistoryItem?.isFresh || false,
                 generatedImageCount: viewerItems.length,
+                outputLayers,
                 prompt,
                 metadataItems,
                 metadataStateMessage,
@@ -431,6 +449,7 @@ export function useWorkspaceStageViewer({
             moveViewer,
             onApplyPrompt,
             onApplySettings,
+            outputLayers,
             prompt,
             provenancePanel,
             settingsSnapshot,

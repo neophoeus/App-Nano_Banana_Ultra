@@ -46,6 +46,7 @@ const OUTPUT_DIMENSION_SIZE_LABELS: Record<string, ImageSize> = {
     '1024x1024': '1K',
     '2048x2048': '2K',
     '4096x4096': '4K',
+    '8192x8192': '8K',
 };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

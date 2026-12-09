@@ -6,6 +6,7 @@ const IMAGE_SIZE_MAX_DIMENSIONS: Record<ImageSize, number> = {
     '1K': 1024,
     '2K': 2048,
     '4K': 4096,
+    '8K': 8192,
 };
 
 export interface WorkspacePoint {

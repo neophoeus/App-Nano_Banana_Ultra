@@ -54,13 +54,19 @@ The workspace runs on a high-performance local backend architecture powered by N
 
 ## Supported Models
 
-Nano Banana Ultra currently supports five Gemini image-model paths. The UI exposes model-aware controls so each path can lean into its own strengths instead of being flattened into one generic settings surface.
+Nano Banana Ultra currently supports six Gemini image-model paths. The UI exposes model-aware controls so each path can lean into its own strengths instead of being flattened into one generic settings surface.
+
+### Nano Banana 3
+
+- model id: `gemini-nano-banana-3`
+- default flagship model in the current product flow
+- native `1K` and `2K` direct output (with `2K` marked as Native and prioritized as fallback for dense typography and fine detail), plus `4K` and `8K` ultra-high resolution options (with two-step 8K upscale guidance and 120 MiB backend payload support)
+- supports all 14 aspect ratios, up to 14 reference images (up to 10 objects and 4 characters), multimodal video references, thinking levels (`minimal`, `medium`, `high`; default `medium`), Web & Image Search grounding, and dedicated NB3 Studio prompt directives (4-channel RGBA transparent background, aligned multi-layer decomposition, `#HEX` brand colors, typography specification, and sandboxed SVG output)
 
 ### Nano Banana 2.1
 
 - model id: `gemini-nano-banana-2.1`
-- default mainline model in the current product flow
-- upgraded flagship model supporting 1K, 2K, and 4K resolutions, all 14 aspect ratios, up to 14 reference images (up to 10 objects and 4 characters), multimodal video references (Gemini Files API video uploads & public YouTube URLs with 131,072 input token limit), thinking levels (`minimal`, `medium`, `high`; default `medium`), and grounding capabilities (Web Search and Image Search)
+- previous-generation mainline model supporting 1K, 2K, and 4K resolutions, all 14 aspect ratios, up to 14 reference images (up to 10 objects and 4 characters), multimodal video references (Gemini Files API video uploads & public YouTube URLs with 131,072 input token limit), thinking levels (`minimal`, `medium`, `high`; default `medium`), and grounding capabilities (Web Search and Image Search)
 - resolves panoramic 2K/4K grid-tiling artifacts, making it ideal for high-fidelity generation, guided editing, and complex reference-conditioned workflows
 
 ### Nano Banana 2
@@ -142,13 +148,13 @@ Nano Banana Ultra provides two complementary ways to export and manage your crea
 
 ## Version Overview
 
-### Latest Release: 5.10.0
+### Latest Release: 5.11.0
 
 See [CHANGELOG.md](CHANGELOG.md) for full release history and version details.
 
 ### 5.x Series
 
-Version 5.x focuses on **architectural purification and robustness in alignment with Google AI Studio's official policy adjustments**. The platform converged onto a unified, high-performance local Node.js backend, completely excising legacy unreferenced components, direct-browser runtimes, compute pool monitors, and redundant storage alerts. Building on this clean foundation, 5.x delivers native **IndexedDB Binary Asset Offloading** (eliminating `localStorage` quota risks while maintaining 100% self-contained JSON exports), a zero-dependency **Workspace Domain Store (`useSyncExternalStore`)** with fine-grained slice re-render isolation, zero-dependency result extraction with embedded PNG iTXt and JPEG COM metadata (100% compatible with Workspace Extractor, A1111, and ComfyUI), an integrated **Dual-Mode Image Metadata Viewer**, role-aware per-part `MediaResolution` token optimization, multimodal video references (Gemini Files API & YouTube) across Nano Banana 2.1 / 2 / 2 Lite, **Quality/Eco optimization modes**, a **Dual Free/Paid API Key Smart Routing** engine with cascading fallback and live toast notifications, as well as comprehensive local network security isolation, CSRF origin verification, state generation race guards, and UI lifecycle accessibility.
+Version 5.x focuses on **architectural purification and robustness in alignment with Google AI Studio's official policy adjustments**. The platform converged onto a unified, high-performance local Node.js backend, completely excising legacy unreferenced components, direct-browser runtimes, compute pool monitors, and redundant storage alerts. Building on this clean foundation, 5.x delivers native **IndexedDB Binary Asset Offloading** (eliminating `localStorage` quota risks while maintaining 100% self-contained JSON exports), a zero-dependency **Workspace Domain Store (`useSyncExternalStore`)** with fine-grained slice re-render isolation, zero-dependency result extraction with embedded PNG iTXt and JPEG COM metadata (100% compatible with Workspace Extractor, A1111, and ComfyUI), an integrated **Dual-Mode Image Metadata Viewer**, role-aware per-part `MediaResolution` token optimization, multimodal video references (Gemini Files API & YouTube) across Nano Banana 3 / 2.1 / 2 / 2 Lite, **Quality/Eco optimization modes**, a **Dual Free/Paid API Key Smart Routing** engine with cascading fallback and live toast notifications, **Nano Banana 3 (`gemini-nano-banana-3`)** flagship support (native 2K badge & priority fallback, 8K ultra-resolution pipeline with 120 MiB JSON payload support, NB3 Studio prompt directives for RGBA transparency, layer decomposition, `#HEX` brand colors, typography, alpha checkerboard preview, multi-layer viewer strip, and sandboxed SVG output), as well as comprehensive local network security isolation, CSRF origin verification, state generation race guards, and UI lifecycle accessibility.
 
 ### 4.x Series
 

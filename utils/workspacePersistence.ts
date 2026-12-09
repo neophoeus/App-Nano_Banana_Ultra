@@ -148,7 +148,7 @@ export const EMPTY_WORKSPACE_COMPOSER_STATE: WorkspaceComposerState = {
     aspectRatio: '1:1',
     imageSize: '2K',
     imageStyle: 'None',
-    imageModel: 'gemini-nano-banana-2.1',
+    imageModel: 'gemini-nano-banana-3',
     batchSize: 1,
     outputFormat: 'images-only',
     temperature: DEFAULT_TEMPERATURE,
@@ -203,8 +203,9 @@ const ASPECT_RATIO_VALUES = new Set<GeneratedImage['aspectRatio']>([
     '1:8',
     '8:1',
 ]);
-const IMAGE_SIZE_VALUES = new Set<GeneratedImage['size']>(['512', '1K', '2K', '4K']);
+const IMAGE_SIZE_VALUES = new Set<GeneratedImage['size']>(['512', '1K', '2K', '4K', '8K']);
 const IMAGE_MODEL_VALUES = new Set<GeneratedImage['model']>([
+    'gemini-nano-banana-3',
     'gemini-nano-banana-2.1',
     'gemini-3.1-flash-image',
     'gemini-3.1-flash-lite-image',

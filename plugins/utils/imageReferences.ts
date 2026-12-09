@@ -66,6 +66,9 @@ const inferExtensionFromMimeType = (mimeType: string): string => {
     if (mimeType === 'image/gif') {
         return 'gif';
     }
+    if (mimeType === 'image/svg+xml') {
+        return 'svg';
+    }
     if (mimeType === 'video/mp4') {
         return 'mp4';
     }
@@ -139,6 +142,9 @@ export function inferMimeTypeFromReference(reference?: ReferenceImage | null): s
     }
     if (/\.webp$/i.test(reference?.savedFilename || '')) {
         return 'image/webp';
+    }
+    if (/\.svg$/i.test(reference?.savedFilename || '')) {
+        return 'image/svg+xml';
     }
 
     return 'image/png';

@@ -1,6 +1,7 @@
 import { Dispatch, SetStateAction, useCallback, useMemo, useState } from 'react';
 import type { PickerSheet } from '../components/WorkspacePickerSheet';
 import { IMAGE_MODELS, MODEL_CAPABILITIES } from '../constants';
+import { resolveFallbackModelSize } from '../utils/modelCapabilities';
 import {
     AspectRatio,
     GroundingMode,
@@ -94,11 +95,7 @@ export function useWorkspaceSettingsSession({
             const nextImageSize =
                 nextCapability.supportedSizes.length === 0
                     ? draft.imageSize
-                    : nextCapability.supportedSizes.includes(draft.imageSize)
-                      ? draft.imageSize
-                      : nextCapability.supportedSizes.includes('1K')
-                        ? '1K'
-                        : nextCapability.supportedSizes[0];
+                    : resolveFallbackModelSize(nextCapability, draft.imageSize);
             const nextThinkingLevel = nextCapability.thinkingLevels.includes(draft.thinkingLevel)
                 ? draft.thinkingLevel
                 : nextCapability.thinkingLevels.includes('minimal')

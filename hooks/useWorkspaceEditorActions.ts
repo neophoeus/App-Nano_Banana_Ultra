@@ -11,6 +11,7 @@ import {
 } from '../utils/imageSaveUtils';
 import { resolveCurrentStageSelectionFirstSourceOverride } from '../utils/generationSourceOverride';
 import { findClosestAspectRatio } from '../utils/canvasWorkspace';
+import { resolveFallbackModelSize } from '../utils/modelCapabilities';
 import {
     AspectRatio,
     ContinuationLineageAction,
@@ -314,7 +315,7 @@ export function useWorkspaceEditorActions({
                 const isSizeSupported =
                     !modelCap || modelCap.supportedSizes.length === 0 || modelCap.supportedSizes.includes(imageSize);
 
-                editorInitialSize = isSizeSupported ? imageSize : modelCap.supportedSizes[0] || '1K';
+                editorInitialSize = isSizeSupported ? imageSize : resolveFallbackModelSize(modelCap, imageSize);
             } catch (error) {
                 console.error('Failed to resolve editor entry settings.', error);
             }

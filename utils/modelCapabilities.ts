@@ -2,6 +2,8 @@ import { AspectRatio, ImageModel, ImageSize, OutputFormat, ThinkingLevel } from 
 
 export interface ModelCapability {
     supportedSizes: ImageSize[];
+    nativeSizes?: ImageSize[];
+    preferredSize?: ImageSize;
     supportedRatios: AspectRatio[];
     maxObjects: number;
     maxCharacters: number;
@@ -14,9 +16,12 @@ export interface ModelCapability {
     supportsGoogleSearch: boolean;
     supportsImageSearch: boolean;
     supportsPerPartMediaResolution?: boolean;
+    supportsNativeAlpha?: boolean;
+    supportsCreativeDirectives?: boolean;
 }
 
 export const IMAGE_MODELS: ImageModel[] = [
+    'gemini-nano-banana-3',
     'gemini-nano-banana-2.1',
     'gemini-3.1-flash-image',
     'gemini-3.1-flash-lite-image',
@@ -26,7 +31,7 @@ export const IMAGE_MODELS: ImageModel[] = [
 
 export const VALID_IMAGE_MODELS = new Set<ImageModel>(IMAGE_MODELS);
 
-export const VALID_IMAGE_SIZES = new Set<ImageSize>(['512', '512px', '1K', '2K', '4K']);
+export const VALID_IMAGE_SIZES = new Set<ImageSize>(['512', '512px', '1K', '2K', '4K', '8K']);
 
 export const normalizeSavedImageModel = (
     value: unknown,
@@ -61,14 +66,69 @@ export function normalizeImageSizeValue(value: unknown, fallback: ImageSize | nu
         return '512';
     }
 
-    if (trimmed === '512' || trimmed === '1K' || trimmed === '2K' || trimmed === '4K') {
+    if (trimmed === '512' || trimmed === '1K' || trimmed === '2K' || trimmed === '4K' || trimmed === '8K') {
         return trimmed;
     }
 
     return fallback;
 }
 
+export function resolveFallbackModelSize(capability: ModelCapability, previousSize?: ImageSize | null): ImageSize {
+    const normalizedPrevious = previousSize === '512px' ? '512' : previousSize;
+    if (normalizedPrevious && capability.supportedSizes.includes(normalizedPrevious)) {
+        return normalizedPrevious;
+    }
+
+    if (normalizedPrevious === '8K' && capability.supportedSizes.includes('4K')) {
+        return '4K';
+    }
+
+    if (capability.preferredSize && capability.supportedSizes.includes(capability.preferredSize)) {
+        return capability.preferredSize;
+    }
+
+    if (capability.supportedSizes.includes('1K')) {
+        return '1K';
+    }
+
+    return capability.supportedSizes[0] || '1K';
+}
+
 export const MODEL_CAPABILITIES: Record<ImageModel, ModelCapability> = {
+    'gemini-nano-banana-3': {
+        supportedSizes: ['1K', '2K', '4K', '8K'],
+        nativeSizes: ['1K', '2K'],
+        preferredSize: '2K',
+        supportedRatios: [
+            '1:1',
+            '16:9',
+            '9:16',
+            '4:3',
+            '3:4',
+            '2:3',
+            '3:2',
+            '21:9',
+            '4:5',
+            '5:4',
+            '1:4',
+            '4:1',
+            '1:8',
+            '8:1',
+        ],
+        maxObjects: 10,
+        maxCharacters: 4,
+        maxStyles: 0,
+        supportsVideo: true,
+        outputFormats: ['images-and-text', 'images-only'],
+        supportsTemperature: false,
+        thinkingLevels: ['minimal', 'medium', 'high'],
+        supportsIncludeThoughts: true,
+        supportsGoogleSearch: true,
+        supportsImageSearch: true,
+        supportsPerPartMediaResolution: true,
+        supportsNativeAlpha: true,
+        supportsCreativeDirectives: true,
+    },
     'gemini-nano-banana-2.1': {
         supportedSizes: ['1K', '2K', '4K'],
         supportedRatios: [
@@ -199,6 +259,11 @@ export interface ModelQuotaSpec {
 }
 
 export const MODEL_QUOTA_SPECS: Record<ImageModel, ModelQuotaSpec> = {
+    'gemini-nano-banana-3': {
+        defaultRpm: 15,
+        defaultTpm: 200000,
+        recommendedStaggerMs: 1200,
+    },
     'gemini-nano-banana-2.1': {
         defaultRpm: 15,
         defaultTpm: 200000,
@@ -228,7 +293,7 @@ export const MODEL_QUOTA_SPECS: Record<ImageModel, ModelQuotaSpec> = {
 
 export const getModelQuotaSpec = (model?: string | null): ModelQuotaSpec => {
     if (!model) {
-        return MODEL_QUOTA_SPECS['gemini-nano-banana-2.1'];
+        return MODEL_QUOTA_SPECS['gemini-nano-banana-3'];
     }
     const normalizedModel = model.replace(/-preview$/i, '') as ImageModel;
     if (MODEL_QUOTA_SPECS[normalizedModel]) {
@@ -237,11 +302,13 @@ export const getModelQuotaSpec = (model?: string | null): ModelQuotaSpec => {
     if (model.toLowerCase().includes('pro')) {
         return MODEL_QUOTA_SPECS['gemini-3-pro-image'];
     }
-    return MODEL_QUOTA_SPECS['gemini-nano-banana-2.1'];
+    return MODEL_QUOTA_SPECS['gemini-nano-banana-3'];
 };
 
 // Legacy model aliases for backwards compatibility with deprecated preview strings
-(MODEL_CAPABILITIES as any)['gemini-nano-banana-2.1-preview'] = MODEL_CAPABILITIES['gemini-nano-banana-2.1'];
-(MODEL_CAPABILITIES as any)['gemini-3.1-flash-image-preview'] = MODEL_CAPABILITIES['gemini-3.1-flash-image'];
-(MODEL_CAPABILITIES as any)['gemini-3.1-flash-lite-image-preview'] = MODEL_CAPABILITIES['gemini-3.1-flash-lite-image'];
-(MODEL_CAPABILITIES as any)['gemini-3-pro-image-preview'] = MODEL_CAPABILITIES['gemini-3-pro-image'];
+const legacyModelCapabilities = MODEL_CAPABILITIES as Record<string, ModelCapability>;
+legacyModelCapabilities['gemini-nano-banana-3-preview'] = MODEL_CAPABILITIES['gemini-nano-banana-3'];
+legacyModelCapabilities['gemini-nano-banana-2.1-preview'] = MODEL_CAPABILITIES['gemini-nano-banana-2.1'];
+legacyModelCapabilities['gemini-3.1-flash-image-preview'] = MODEL_CAPABILITIES['gemini-3.1-flash-image'];
+legacyModelCapabilities['gemini-3.1-flash-lite-image-preview'] = MODEL_CAPABILITIES['gemini-3.1-flash-lite-image'];
+legacyModelCapabilities['gemini-3-pro-image-preview'] = MODEL_CAPABILITIES['gemini-3-pro-image'];

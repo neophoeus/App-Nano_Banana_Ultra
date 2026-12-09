@@ -10,6 +10,7 @@ interface SizeSelectorProps {
     label?: string;
     disabled?: boolean;
     supportedSizes?: ImageSize[];
+    nativeSizes?: ImageSize[];
     currentLanguage?: Language;
 }
 
@@ -19,9 +20,13 @@ const SizeSelector: React.FC<SizeSelectorProps> = ({
     label,
     disabled,
     supportedSizes,
+    nativeSizes,
     currentLanguage = 'en' as Language,
 }) => {
     const t = (key: string) => getTranslation(currentLanguage, key);
+    const hasNative2k = Boolean(nativeSizes?.includes('2K') && (!supportedSizes || supportedSizes.includes('2K')));
+    const show8kAdvisory = selectedSize === '8K' && (!supportedSizes || supportedSizes.includes('8K'));
+
     return (
         <div className="flex flex-col gap-2 h-full">
             <label className="text-xs font-bold text-gray-500 dark:text-gray-400 uppercase tracking-wider flex items-center gap-1.5">
@@ -33,6 +38,7 @@ const SizeSelector: React.FC<SizeSelectorProps> = ({
                 {IMAGE_SIZES.map((size) => {
                     const isSupported = !supportedSizes || supportedSizes.includes(size);
                     const isDisabled = disabled || !isSupported;
+                    const isNative = Boolean(isSupported && nativeSizes?.includes(size));
 
                     return (
                         <button
@@ -40,7 +46,7 @@ const SizeSelector: React.FC<SizeSelectorProps> = ({
                             onClick={() => onSelect(size)}
                             disabled={isDisabled}
                             className={`
-                flex-1 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 relative overflow-hidden group
+                flex-1 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center justify-center gap-1 relative overflow-hidden group
                 ${
                     selectedSize === size
                         ? 'bg-white dark:bg-gray-800 text-amber-600 dark:text-amber-400 shadow-md dark:shadow-lg border border-gray-200 dark:border-amber-500/50 shadow-black/5 dark:shadow-amber-500/10'
@@ -48,8 +54,17 @@ const SizeSelector: React.FC<SizeSelectorProps> = ({
                 }
                 ${!isSupported ? 'opacity-30 grayscale cursor-not-allowed' : ''}
               `}
-                            title={!isSupported ? t('unsupportedModel') : size}
+                            title={!isSupported ? t('unsupportedModel') : isNative ? `${size} · ${t('sizeNativeTooltip')}` : size}
                         >
+                            {size === '8K' && (
+                                <svg
+                                    className={`w-3.5 h-3.5 transition-colors ${selectedSize === size ? 'text-amber-500' : 'text-gray-400 dark:text-gray-500 group-hover:text-gray-600 dark:group-hover:text-gray-400'}`}
+                                    viewBox="0 0 24 24"
+                                    fill="currentColor"
+                                >
+                                    <path d="M12 2l2.09 6.26L20.5 10l-6.41 1.74L12 18l-2.09-6.26L3.5 10l6.41-1.74L12 2zm6.5 13l1.05 2.45L22 18.5l-2.45 1.05L18.5 22l-1.05-2.45L15 18.5l2.45-1.05L18.5 15z" />
+                                </svg>
+                            )}
                             {size === '4K' && (
                                 <svg
                                     className={`w-3 h-3 transition-colors ${selectedSize === size ? 'text-amber-500' : 'text-gray-400 dark:text-gray-600 group-hover:text-gray-600 dark:group-hover:text-gray-400'}`}
@@ -72,6 +87,15 @@ const SizeSelector: React.FC<SizeSelectorProps> = ({
 
                             <span>{size}</span>
 
+                            {size === '2K' && isNative && (
+                                <span
+                                    data-testid="size-selector-native-badge-2k"
+                                    className="rounded bg-amber-100 px-1 py-0.5 text-[9px] font-extrabold leading-none text-amber-700 dark:bg-amber-500/20 dark:text-amber-300"
+                                >
+                                    {t('sizeNativeBadge')}
+                                </span>
+                            )}
+
                             {/* Pattern for active state */}
                             {selectedSize === size && (
                                 <div className="absolute top-0 right-0 p-0.5">
@@ -82,6 +106,23 @@ const SizeSelector: React.FC<SizeSelectorProps> = ({
                     );
                 })}
             </div>
+            {hasNative2k && (
+                <p
+                    data-testid="size-selector-native-2k-hint"
+                    className="text-[11px] leading-relaxed text-amber-700/90 dark:text-amber-300/90"
+                >
+                    {t('sizeNative2kHint')}
+                </p>
+            )}
+            {show8kAdvisory && (
+                <div
+                    data-testid="size-selector-8k-advisory"
+                    role="note"
+                    className="rounded-xl border border-amber-200/80 bg-amber-50/80 px-3 py-2 text-[11px] leading-relaxed text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/30 dark:text-amber-200"
+                >
+                    {t('size8kAdvisory')}
+                </div>
+            )}
         </div>
     );
 };

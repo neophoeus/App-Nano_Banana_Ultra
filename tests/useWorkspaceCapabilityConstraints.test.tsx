@@ -119,4 +119,26 @@ describe('useWorkspaceCapabilityConstraints', () => {
 
         expect(setIncludeThoughts).toHaveBeenCalledWith(false);
     });
+
+    it('steps down 8K to 4K when switching to a 4K-capped model', () => {
+        const { setImageSize } = renderHook({
+            capability: MODEL_CAPABILITIES['gemini-nano-banana-2.1'],
+            aspectRatio: '1:1',
+            imageSize: '8K',
+            thinkingLevel: 'medium',
+        });
+
+        expect(setImageSize).toHaveBeenCalledWith('4K');
+    });
+
+    it('falls back from 512 to native 2K when switching to gemini-nano-banana-3', () => {
+        const { setImageSize } = renderHook({
+            capability: MODEL_CAPABILITIES['gemini-nano-banana-3'],
+            aspectRatio: '1:1',
+            imageSize: '512',
+            thinkingLevel: 'medium',
+        });
+
+        expect(setImageSize).toHaveBeenCalledWith('2K');
+    });
 });

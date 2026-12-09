@@ -11,7 +11,7 @@ import {
     WorkspaceComposerState,
 } from '../types';
 import { getGroundingFlagsFromMode } from './groundingMode';
-import { IMAGE_MODELS, MODEL_CAPABILITIES } from './modelCapabilities';
+import { IMAGE_MODELS, MODEL_CAPABILITIES, resolveFallbackModelSize } from './modelCapabilities';
 import { normalizeTemperature } from './temperature';
 import { EMPTY_WORKSPACE_COMPOSER_STATE } from './workspacePersistence';
 
@@ -46,7 +46,7 @@ const VALID_ASPECT_RATIOS = new Set<AspectRatio>([
     '1:8',
     '8:1',
 ]);
-const VALID_IMAGE_SIZES = new Set<ImageSize>(['512', '1K', '2K', '4K']);
+const VALID_IMAGE_SIZES = new Set<ImageSize>(['512', '1K', '2K', '4K', '8K']);
 const VALID_OUTPUT_FORMATS = new Set<OutputFormat>(['images-only', 'images-and-text']);
 const VALID_THINKING_LEVELS = new Set<ThinkingLevel>(['disabled', 'minimal', 'medium', 'high']);
 
@@ -178,13 +178,7 @@ export const normalizeViewerComposerSettingsSnapshot = (
     const imageSize =
         capability.supportedSizes.length === 0
             ? currentImageSize
-            : snapshot.imageSize && capability.supportedSizes.includes(snapshot.imageSize)
-              ? snapshot.imageSize
-              : capability.supportedSizes.includes('1K')
-                ? '1K'
-                : capability.supportedSizes.includes(EMPTY_WORKSPACE_COMPOSER_STATE.imageSize)
-                  ? EMPTY_WORKSPACE_COMPOSER_STATE.imageSize
-                  : capability.supportedSizes[0] || currentImageSize;
+            : resolveFallbackModelSize(capability, snapshot.imageSize);
     const outputFormat =
         snapshot.outputFormat && capability.outputFormats.includes(snapshot.outputFormat)
             ? snapshot.outputFormat
