@@ -371,11 +371,22 @@ describe('identifyBlockKeywords', () => {
         expect(generateContentMock).toHaveBeenCalledTimes(2);
         expect(generateContentMock).toHaveBeenNthCalledWith(
             1,
-            expect.objectContaining({ model: PROMPT_TOOL_PRIMARY_MODEL }),
+            expect.objectContaining({
+                model: PROMPT_TOOL_PRIMARY_MODEL,
+                config: expect.objectContaining({
+                    httpOptions: {
+                        extraBody: {
+                            cacheControl: { mode: 'OFF' },
+                        },
+                    },
+                }),
+            }),
         );
         expect(generateContentMock).toHaveBeenNthCalledWith(
             2,
             expect.objectContaining({ model: PROMPT_TOOL_FALLBACK_MODEL }),
         );
+        const fallbackCallConfig = generateContentMock.mock.calls[1]?.[0]?.config;
+        expect(fallbackCallConfig?.httpOptions).toBeUndefined();
     });
 });

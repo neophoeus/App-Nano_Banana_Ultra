@@ -19,7 +19,7 @@ import {
     normalizePromptToolLanguage,
 } from '../utils/promptHelpers';
 import { extractUsageMetadata, resolveRoleMediaResolution } from '../utils/mediaResolution';
-import { toPromptGeminiThinkingLevel } from '../utils/geminiApiConfig';
+import { buildSingleTurnCacheControlHttpOptions, toPromptGeminiThinkingLevel } from '../utils/geminiApiConfig';
 import { resolveEffectivePromptThinkingLevel } from '../../utils/optimizationMode';
 
 type PromptRequestBody = {
@@ -75,9 +75,11 @@ export function registerPromptRoutes(server: any, { getAIClient }: RegisterPromp
             const result = await executePromptToolWithFallback(
                 getAIClient,
                 async (ai, target) => {
+                    const httpOptions = buildSingleTurnCacheControlHttpOptions(target.model);
                     const response = await ai.models.generateContent({
                         model: target.model,
                         config: {
+                            ...(httpOptions ? { httpOptions } : {}),
                             systemInstruction: buildPromptEnhancerInstruction(lang),
                             thinkingConfig: {
                                 thinkingLevel: toPromptGeminiThinkingLevel(effectiveThinkingLevel),
@@ -141,9 +143,11 @@ export function registerPromptRoutes(server: any, { getAIClient }: RegisterPromp
             const result = await executePromptToolWithFallback(
                 getAIClient,
                 async (ai, target) => {
+                    const httpOptions = buildSingleTurnCacheControlHttpOptions(target.model);
                     const response = await ai.models.generateContent({
                         model: target.model,
                         config: {
+                            ...(httpOptions ? { httpOptions } : {}),
                             systemInstruction: buildRandomPromptInstruction(lang),
                             thinkingConfig: {
                                 thinkingLevel: toPromptGeminiThinkingLevel(effectiveThinkingLevel),
@@ -237,9 +241,11 @@ export function registerPromptRoutes(server: any, { getAIClient }: RegisterPromp
                         optimizationMode,
                     });
 
+                    const httpOptions = buildSingleTurnCacheControlHttpOptions(target.model);
                     const response = await ai.models.generateContent({
                         model: target.model,
                         config: {
+                            ...(httpOptions ? { httpOptions } : {}),
                             systemInstruction: buildImageToPromptInstruction(lang),
                             thinkingConfig: {
                                 thinkingLevel: toPromptGeminiThinkingLevel(effectiveThinkingLevel),

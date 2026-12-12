@@ -1,7 +1,7 @@
 import { GoogleGenAI } from '@google/genai/node';
 import { getRegisteredClientSelection, type ApiClientLookupOptions, type ApiKeyTier } from './apiKeyRouter';
 import { cleanResponseText } from './apiHelpers';
-import { toPromptGeminiThinkingLevel } from './geminiApiConfig';
+import { buildSingleTurnCacheControlHttpOptions, toPromptGeminiThinkingLevel } from './geminiApiConfig';
 import type { OptimizationMode } from '../../types';
 import { normalizeOptimizationMode } from '../../utils/optimizationMode';
 
@@ -389,9 +389,11 @@ export async function identifyBlockKeywords(
     const models = [PROMPT_TOOL_PRIMARY_MODEL, PROMPT_TOOL_FALLBACK_MODEL];
     for (const model of models) {
         try {
+            const httpOptions = buildSingleTurnCacheControlHttpOptions(model);
             const response = await ai.models.generateContent({
                 model,
                 config: {
+                    ...(httpOptions ? { httpOptions } : {}),
                     systemInstruction: `You are a content safety analyzer.
 Task: Analyze the input text which triggered a "${category}" safety filter.
 Output: Extract specific words, phrases, or visual descriptions that likely caused this policy violation.

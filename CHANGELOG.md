@@ -1,5 +1,18 @@
 # Changelog
 
+## v5.11.1 - 2026-12-12
+
+- Release title: Nano Banana Ultra 5.11.1 - Gemini 4 Single-Turn Implicit Cache Write Opt-Out (`cacheControl: { mode: 'OFF' }`)
+- Release summary:
+    - **Gemini 4 Cache Write Opt-Out Helper (`plugins/utils/geminiApiConfig.ts`)**:
+        - Added `isGemini4FamilyModel` (`/^gemini-4(?:-|$)/i`) and immutable `buildSingleTurnCacheControlHttpOptions` to inject root-level `cacheControl: { mode: 'OFF' }` via `@google/genai` `HttpOptions.extraBody` (`GEMINI_4_CACHE_WRITE_OFF_EXTRA_BODY`) exclusively for Gemini 4 family models, aligning with the 2026-12-11 Gemini API pricing update (effective 2027-01-12) so single-turn stateless requests avoid the 1.25x cache write surcharge while preserving read lookups.
+        - Returns `existingHttpOptions` untouched (or `undefined`) for non-Gemini 4 models such as `gemini-3.5-flash-lite` to prevent invalid argument errors during Eco fallback or safety retry.
+    - **Single-Turn Auxiliary Endpoint & Safety Analyzer Integration (`plugins/routes/promptRoutes.ts`, `plugins/utils/promptHelpers.ts`)**:
+        - Applied `buildSingleTurnCacheControlHttpOptions` across all single-turn `gemini-4-hydrogen` call sites: Smart Rewrite (`/api/prompt/enhance`), Surprise Me (`/api/prompt/random`), Image to Prompt (`/api/prompt/image-to-prompt`), and `identifyBlockKeywords`, while cleanly omitting `httpOptions` on `gemini-3.5-flash-lite` fallbacks.
+    - **Automated Unit, Wire Serialization & Route Integration Verification (`tests/gemini4CacheControl.test.ts`, `tests/promptHelpers.test.ts`, `tests/pluginOfficialConversationIntegration.test.ts`)**:
+        - Added `tests/gemini4CacheControl.test.ts` verifying model family matching, frozen payload immutability, `HttpOptions` merging, and real `@google/genai/node` `GoogleGenAI` wire JSON serialization (`"cacheControl":{"mode":"OFF"}` present for `gemini-4-hydrogen` and omitted for `gemini-3.5-flash-lite`).
+        - Extended `tests/promptHelpers.test.ts` and `tests/pluginOfficialConversationIntegration.test.ts` with fallback/rescue `httpOptions` assertions and `clearPromptToolCongestionCooldowns()` isolation across shuffled test runs (`npm.cmd run typecheck` 0 errors, 132 Vitest test files / 1,224 tests passing, and `npm.cmd run build` succeeding).
+
 ## v5.11.0 - 2026-12-09
 
 - Release title: Nano Banana Ultra 5.11.0 - `gemini-nano-banana-3` Flagship Upgrade, Native 2K/8K Pipeline, NB3 Studio Directives, Alpha Checkerboard, Layered Viewer & Sandboxed SVG Support
