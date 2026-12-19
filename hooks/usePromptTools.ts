@@ -66,7 +66,7 @@ const isAbortPromptToolError = (error: unknown): boolean =>
 export function usePromptTools({
     currentLanguage,
     prompt,
-    promptThinkingLevel = 'low',
+    promptThinkingLevel = 'minimal',
     optimizationMode,
     setPrompt,
     addLog,

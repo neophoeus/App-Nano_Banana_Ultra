@@ -15,6 +15,7 @@ describe('mediaResolution utility', () => {
             expect(supportsModelPerPartMediaResolution('gemini-3.1-flash-image')).toBe(true);
             expect(supportsModelPerPartMediaResolution('gemini-3.1-flash-lite-image')).toBe(true);
             expect(supportsModelPerPartMediaResolution('gemini-3-pro-image')).toBe(true);
+            expect(supportsModelPerPartMediaResolution('gemini-helium')).toBe(true);
             expect(supportsModelPerPartMediaResolution('gemini-4-hydrogen')).toBe(true);
             expect(supportsModelPerPartMediaResolution('gemini-3.8-flash')).toBe(true);
         });
@@ -61,6 +62,19 @@ describe('mediaResolution utility', () => {
         });
 
         it('resolves forensic prompt analysis to ULTRA_HIGH in quality mode and HIGH in eco mode', () => {
+            const heliumResolution = resolveRoleMediaResolution({
+                model: 'gemini-helium',
+                role: 'forensic-prompt',
+            });
+            expect(heliumResolution).toEqual({ level: PART_MEDIA_RESOLUTION_LEVEL.ULTRA_HIGH });
+
+            const heliumEcoResolution = resolveRoleMediaResolution({
+                model: 'gemini-helium',
+                role: 'forensic-prompt',
+                optimizationMode: 'eco',
+            });
+            expect(heliumEcoResolution).toEqual({ level: PART_MEDIA_RESOLUTION_LEVEL.HIGH });
+
             const hydrogenResolution = resolveRoleMediaResolution({
                 model: 'gemini-4-hydrogen',
                 role: 'forensic-prompt',

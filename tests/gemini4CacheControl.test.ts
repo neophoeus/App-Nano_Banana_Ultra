@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { GoogleGenAI, type HttpOptions } from '@google/genai/node';
+import { GoogleGenAI, ThinkingLevel, type HttpOptions } from '@google/genai/node';
 import {
     GEMINI_4_CACHE_WRITE_OFF_EXTRA_BODY,
     buildSingleTurnCacheControlHttpOptions,
     isGemini4FamilyModel,
+    toPromptGeminiThinkingLevel,
 } from '../plugins/utils/geminiApiConfig';
 
 describe('Gemini 4 family detection and single-turn cacheControl opt-out', () => {
@@ -12,7 +13,9 @@ describe('Gemini 4 family detection and single-turn cacheControl opt-out', () =>
         vi.restoreAllMocks();
     });
 
-    it('matches Gemini 4 family models accurately and rejects lookalikes or empty values', () => {
+    it('matches Gemini 4 and gemini-helium family models accurately and rejects lookalikes or empty values', () => {
+        expect(isGemini4FamilyModel('gemini-helium')).toBe(true);
+        expect(isGemini4FamilyModel('  GEMINI-HELIUM  ')).toBe(true);
         expect(isGemini4FamilyModel('gemini-4')).toBe(true);
         expect(isGemini4FamilyModel('gemini-4-hydrogen')).toBe(true);
         expect(isGemini4FamilyModel('gemini-4-neon')).toBe(true);
@@ -21,6 +24,7 @@ describe('Gemini 4 family detection and single-turn cacheControl opt-out', () =>
         expect(isGemini4FamilyModel('GEMINI-4-HYDROGEN')).toBe(true);
         expect(isGemini4FamilyModel('  gemini-4-hydrogen  ')).toBe(true);
 
+        expect(isGemini4FamilyModel('gemini-helium2')).toBe(false);
         expect(isGemini4FamilyModel('gemini-40')).toBe(false);
         expect(isGemini4FamilyModel('gemini-40-flash')).toBe(false);
         expect(isGemini4FamilyModel('gemini-3.8-flash')).toBe(false);
@@ -40,7 +44,12 @@ describe('Gemini 4 family detection and single-turn cacheControl opt-out', () =>
         });
     });
 
-    it('builds HttpOptions for Gemini 4 models and omits it for non-Gemini 4 models', () => {
+    it('builds HttpOptions for Gemini 4 and gemini-helium models and omits it for non-matching models', () => {
+        expect(buildSingleTurnCacheControlHttpOptions('gemini-helium')).toEqual({
+            extraBody: {
+                cacheControl: { mode: 'OFF' },
+            },
+        });
         expect(buildSingleTurnCacheControlHttpOptions('gemini-4-hydrogen')).toEqual({
             extraBody: {
                 cacheControl: { mode: 'OFF' },
@@ -48,8 +57,17 @@ describe('Gemini 4 family detection and single-turn cacheControl opt-out', () =>
         });
 
         expect(buildSingleTurnCacheControlHttpOptions('gemini-3.5-flash-lite')).toBeUndefined();
+        expect(buildSingleTurnCacheControlHttpOptions('gemini-helium2')).toBeUndefined();
         expect(buildSingleTurnCacheControlHttpOptions(null)).toBeUndefined();
         expect(buildSingleTurnCacheControlHttpOptions(undefined)).toBeUndefined();
+    });
+
+    it('maps prompt thinking levels with MINIMAL default in toPromptGeminiThinkingLevel', () => {
+        expect(toPromptGeminiThinkingLevel(undefined)).toBe(ThinkingLevel.MINIMAL);
+        expect(toPromptGeminiThinkingLevel('minimal')).toBe(ThinkingLevel.MINIMAL);
+        expect(toPromptGeminiThinkingLevel('low')).toBe(ThinkingLevel.LOW);
+        expect(toPromptGeminiThinkingLevel('medium')).toBe(ThinkingLevel.MEDIUM);
+        expect(toPromptGeminiThinkingLevel('high')).toBe(ThinkingLevel.HIGH);
     });
 
     it('merges into existingHttpOptions immutably and returns existing options untouched for non-Gemini 4 models', () => {
@@ -80,7 +98,7 @@ describe('Gemini 4 family detection and single-turn cacheControl opt-out', () =>
         expect(untouched).toBe(existingHttpOptions);
     });
 
-    it('serializes root-level cacheControl.mode=OFF on the wire via real @google/genai/node for gemini-4-hydrogen and omits it for gemini-3.5-flash-lite', async () => {
+    it('serializes root-level cacheControl.mode=OFF on the wire via real @google/genai/node for gemini-helium and gemini-4-hydrogen and omits it for gemini-3.5-flash-lite', async () => {
         const capturedRequests: Array<{ url: string; body: Record<string, unknown>; rawBody: string }> = [];
 
         const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -112,6 +130,16 @@ describe('Gemini 4 family detection and single-turn cacheControl opt-out', () =>
 
         const ai = new GoogleGenAI({ apiKey: 'test-key' });
 
+        const heliumHttpOptions = buildSingleTurnCacheControlHttpOptions('gemini-helium');
+        await ai.models.generateContent({
+            model: 'gemini-helium',
+            config: {
+                ...(heliumHttpOptions ? { httpOptions: heliumHttpOptions } : {}),
+                systemInstruction: 'Return concise text.',
+            },
+            contents: 'Hello Gemini Helium',
+        });
+
         const g4HttpOptions = buildSingleTurnCacheControlHttpOptions('gemini-4-hydrogen');
         await ai.models.generateContent({
             model: 'gemini-4-hydrogen',
@@ -132,15 +160,20 @@ describe('Gemini 4 family detection and single-turn cacheControl opt-out', () =>
             contents: 'Hello fallback',
         });
 
-        expect(fetchMock).toHaveBeenCalledTimes(2);
-        expect(capturedRequests).toHaveLength(2);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        expect(capturedRequests).toHaveLength(3);
 
-        const g4Request = capturedRequests[0];
+        const heliumRequest = capturedRequests[0];
+        expect(heliumRequest.url).toContain('gemini-helium');
+        expect(heliumRequest.rawBody).toContain('"cacheControl":{"mode":"OFF"}');
+        expect(heliumRequest.body.cacheControl).toEqual({ mode: 'OFF' });
+
+        const g4Request = capturedRequests[1];
         expect(g4Request.url).toContain('gemini-4-hydrogen');
         expect(g4Request.rawBody).toContain('"cacheControl":{"mode":"OFF"}');
         expect(g4Request.body.cacheControl).toEqual({ mode: 'OFF' });
 
-        const fallbackRequest = capturedRequests[1];
+        const fallbackRequest = capturedRequests[2];
         expect(fallbackRequest.url).toContain('gemini-3.5-flash-lite');
         expect('cacheControl' in fallbackRequest.body).toBe(false);
         expect(fallbackRequest.rawBody).not.toContain('cacheControl');

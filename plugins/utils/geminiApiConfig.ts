@@ -15,11 +15,11 @@ export const GEMINI_4_CACHE_WRITE_OFF_EXTRA_BODY: Readonly<{
     }),
 });
 
-const GEMINI_4_FAMILY_MODEL_PATTERN = /^gemini-4(?:-|$)/i;
+const GEMINI_4_FAMILY_MODEL_PATTERN = /^(?:gemini-4(?:-|$)|gemini-helium(?:-|$))/i;
 
 /**
- * Identifies whether the given model identifier belongs to the Gemini 4 family
- * (e.g., gemini-4, gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon, gemini-4-argon).
+ * Identifies whether the given model identifier belongs to the Gemini 4 / gemini-helium family
+ * (e.g., gemini-4, gemini-4-hydrogen, gemini-4-neon, gemini-4-carbon, gemini-4-argon, gemini-helium).
  */
 export function isGemini4FamilyModel(model?: string | null): boolean {
     if (typeof model !== 'string') {
@@ -73,13 +73,15 @@ export function toGeminiThinkingLevel(thinkingLevel: AppThinkingLevel): Thinking
 
 export function toPromptGeminiThinkingLevel(thinkingLevel?: string): ThinkingLevel {
     switch (thinkingLevel) {
+        case 'low':
+            return ThinkingLevel.LOW;
         case 'medium':
             return ThinkingLevel.MEDIUM;
         case 'high':
             return ThinkingLevel.HIGH;
-        case 'low':
+        case 'minimal':
         default:
-            return ThinkingLevel.LOW;
+            return ThinkingLevel.MINIMAL;
     }
 }
 

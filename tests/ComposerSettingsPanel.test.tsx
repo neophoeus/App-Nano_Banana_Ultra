@@ -353,4 +353,48 @@ describe('ComposerAdvancedSettingsDialog grounding warning', () => {
         expect(markup).toContain('composer-cited-badge-[Obj_1]');
         expect(markup).toContain('composer-cited-badge-[Char_1]');
     });
+
+    it('renders minimal prompt thinking level active by default and normalizes legacy low to minimal', () => {
+        const defaultMarkup = renderToStaticMarkup(
+            <ComposerSettingsPanel
+                {...baseProps}
+                groundingMode="off"
+                capability={MODEL_CAPABILITIES['gemini-3.1-flash-image']}
+            />,
+        );
+
+        expect(defaultMarkup).toContain('data-testid="composer-prompt-thinking-level-minimal" data-active="true"');
+        expect(defaultMarkup).toContain('data-testid="composer-prompt-thinking-level-medium" data-active="false"');
+        expect(defaultMarkup).toContain('data-testid="composer-prompt-thinking-level-high" data-active="false"');
+        expect(defaultMarkup).not.toContain('composer-prompt-thinking-level-low');
+
+        const legacyLowMarkup = renderToStaticMarkup(
+            <ComposerSettingsPanel
+                {...baseProps}
+                promptThinkingLevel="low"
+                groundingMode="off"
+                capability={MODEL_CAPABILITIES['gemini-3.1-flash-image']}
+            />,
+        );
+
+        expect(legacyLowMarkup).toContain('data-testid="composer-prompt-thinking-level-minimal" data-active="true"');
+    });
+
+    it('omits outdated 1K image-search warning and cap banner for gemini-nano-banana-3', () => {
+        const markup = renderToStaticMarkup(
+            <ComposerAdvancedSettingsDialog
+                {...baseAdvancedSettingsDialogProps}
+                isOpen={true}
+                onClose={vi.fn()}
+                groundingMode="google-search-plus-image-search"
+                imageModel="gemini-nano-banana-3"
+                capability={MODEL_CAPABILITIES['gemini-nano-banana-3']}
+            />,
+        );
+
+        expect(markup).toContain('composer-advanced-grounding-card');
+        expect(markup).not.toContain('image search may fall back to 1K');
+        expect(markup).not.toContain('Image Search is capped at 1K.');
+        expect(markup).not.toContain('composer-advanced-grounding-guide');
+    });
 });

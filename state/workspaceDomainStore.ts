@@ -117,15 +117,18 @@ const resolveInitialPromptThinkingLevel = (): PromptThinkingLevel => {
     try {
         if (typeof window !== 'undefined' && window.localStorage) {
             const saved = window.localStorage.getItem('nb_prompt_thinking_level');
-            if (saved === 'low' || saved === 'medium' || saved === 'high') {
+            if (saved === 'minimal' || saved === 'medium' || saved === 'high') {
                 return saved;
+            }
+            if (saved === 'low') {
+                return 'minimal';
             }
         }
     } catch {
         // Ignore storage read errors
     }
 
-    return 'low';
+    return 'minimal';
 };
 
 export const INITIAL_SURFACE_SLICE: WorkspaceSurfaceSlice = {

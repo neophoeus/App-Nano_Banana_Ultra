@@ -1,5 +1,22 @@
 # Changelog
 
+## v5.12.0 - 2026-12-19
+
+- Release title: Nano Banana Ultra 5.12.0 - Auxiliary Prompt Model Upgrade to `gemini-helium`, Default/Eco `minimal` Prompt Thinking & NB3 Image Search 1K Warning Cleanup
+- Release summary:
+    - **Primary Auxiliary Model Upgrade to `gemini-helium` (`plugins/utils/promptHelpers.ts`, `plugins/routes/generateRoutes.ts`, `plugins/utils/apiKeyRouter.ts`, `plugins/utils/mediaResolution.ts`, `plugins/utils/geminiApiConfig.ts`)**:
+        - Upgraded `PROMPT_TOOL_PRIMARY_MODEL` from `'gemini-4-hydrogen'` to `'gemini-helium'`, powering Smart Rewrite (`/api/prompt/enhance`), Surprise Me (`/api/prompt/random`), Image to Prompt (`/api/prompt/image-to-prompt`), and the Safety Block Keyword Analyzer (`identifyBlockKeywords`), while retaining Quality Mode paid lock (`paid:gemini-helium`) and Eco Mode 3-stage cascading fallback (`free:gemini-helium` -> `free:gemini-3.5-flash-lite` -> `paid:gemini-helium`).
+        - Expanded `GEMINI_4_FAMILY_MODEL_PATTERN` in `plugins/utils/geminiApiConfig.ts` to `/^(?:gemini-4(?:-|$)|gemini-helium(?:-|$))/i` so single-turn `gemini-helium` calls keep injecting `cacheControl: { mode: 'OFF' }` (preventing the 1.25x implicit cache write surcharge effective 2027-01-12) while rejecting lookalikes and omitting `httpOptions` on `gemini-3.5-flash-lite` fallbacks.
+        - Prepended `'gemini-helium'` to `DEFAULT_FREE_TIER_MODELS` and `EXTRA_SUPPORTED_PER_PART_MODELS` (plus the `mediaResolution.ts` family regex) while retaining `'gemini-4-hydrogen'` for full backward compatibility.
+    - **Default & Eco Prompt Thinking Level Upgraded to `minimal` (`types.ts`, `utils/optimizationMode.ts`, `plugins/utils/geminiApiConfig.ts`, `plugins/routes/promptRoutes.ts`, `state/workspaceDomainStore.ts`, `hooks/usePromptTools.ts`, `services/geminiService.ts`, `components/ComposerSettingsPanel.tsx`, `utils/translations/*.ts`)**:
+        - Expanded `PromptThinkingLevel` to `'minimal' | 'low' | 'medium' | 'high'` and updated `resolveEffectivePromptThinkingLevel`, `toPromptGeminiThinkingLevel`, and `identifyBlockKeywords` to converge Eco mode and default requests to `'minimal'` / `ThinkingLevel.MINIMAL` while preserving explicit `'low'` API compatibility.
+        - Migrated legacy persisted `localStorage` (`nb_prompt_thinking_level`) `'low'` values to `'minimal'` in memory inside `resolveInitialPromptThinkingLevel()` and updated the `ComposerSettingsPanel` 3-segment prompt thinking pill from `['low', 'medium', 'high']` to `['minimal', 'medium', 'high']` with localized `promptThinkingLevelMinimal` / `promptThinkingLevelMinimalTooltip` keys across all 9 supported languages (retaining `promptThinkingLevelLow*` keys).
+    - **NB3 Grounding Image Search UI Alignment (`components/ComposerAdvancedSettingsContent.tsx`, `.env.example`, `README.md`, `README.zh-TW.md`)**:
+        - Excluded `gemini-nano-banana-3` from the outdated 1K Image Search fallback warning and static 1K cap banner (since Nano Banana 3 supports `1K`/`2K`/`4K`/`8K` with `image_search`), while preserving the runtime notice for `gemini-nano-banana-2.1` and `gemini-3.1-flash-image`.
+        - Synchronized `.env.example`, `README.md`, and `README.zh-TW.md` to reflect `gemini-helium`.
+    - **Automated Unit, Wire Serialization & Integration Tests (`tests/*`)**:
+        - Expanded and aligned 9 test files (`tests/gemini4CacheControl.test.ts`, `tests/optimizationMode.test.ts`, `tests/promptHelpers.test.ts`, `tests/apiKeyRouter.test.ts`, `tests/mediaResolution.test.ts`, `tests/pluginOfficialConversationIntegration.test.ts`, `tests/usePromptTools.test.tsx`, `tests/workspaceDomainStore.test.tsx`, `tests/ComposerSettingsPanel.test.tsx`), verified by `npm.cmd run typecheck` (0 errors), 132 Vitest test files (1,228 tests passing), and `npm.cmd run build` succeeding (2.92s).
+
 ## v5.11.1 - 2026-12-12
 
 - Release title: Nano Banana Ultra 5.11.1 - Gemini 4 Single-Turn Implicit Cache Write Opt-Out (`cacheControl: { mode: 'OFF' }`)

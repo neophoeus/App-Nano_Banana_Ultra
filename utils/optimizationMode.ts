@@ -79,14 +79,19 @@ export function resolveEffectivePromptThinkingLevel(
 ): PromptThinkingLevel {
     const mode = normalizeOptimizationMode(optimizationMode);
     if (mode === 'eco') {
-        return 'low';
+        return 'minimal';
     }
 
-    if (thinkingLevel === 'high' || thinkingLevel === 'medium' || thinkingLevel === 'low') {
+    if (
+        thinkingLevel === 'minimal' ||
+        thinkingLevel === 'low' ||
+        thinkingLevel === 'medium' ||
+        thinkingLevel === 'high'
+    ) {
         return thinkingLevel;
     }
 
-    return 'low';
+    return 'minimal';
 }
 
 export function resolveImageToPromptMaxDimension(optimizationMode?: OptimizationMode | string | null): number {

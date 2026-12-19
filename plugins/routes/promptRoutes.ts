@@ -26,7 +26,7 @@ type PromptRequestBody = {
     currentPrompt?: string;
     imageDataUrl?: string;
     lang?: string;
-    thinkingLevel?: 'low' | 'medium' | 'high';
+    thinkingLevel?: 'minimal' | 'low' | 'medium' | 'high';
     optimizationMode?: OptimizationMode;
 };
 

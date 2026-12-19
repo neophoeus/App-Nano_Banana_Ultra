@@ -1439,7 +1439,7 @@ export const consumeLastPromptToolExecutionMeta = (): PromptToolExecutionMeta | 
 export const enhancePromptWithGemini = async (
     currentPrompt: string,
     lang: Language,
-    thinkingLevel: PromptThinkingLevel = 'low',
+    thinkingLevel: PromptThinkingLevel = 'minimal',
     optimizationMode?: OptimizationMode,
     abortSignal?: AbortSignal,
 ): Promise<string> => {
@@ -1544,7 +1544,7 @@ export const enhancePromptWithGemini = async (
 
 export const generateRandomPrompt = async (
     lang: Language,
-    thinkingLevel: PromptThinkingLevel = 'low',
+    thinkingLevel: PromptThinkingLevel = 'minimal',
     optimizationMode?: OptimizationMode,
     abortSignal?: AbortSignal,
 ): Promise<string> => {
@@ -1649,7 +1649,7 @@ export const generateRandomPrompt = async (
 export const generatePromptFromImage = async (
     imageDataUrl: string,
     lang: Language,
-    thinkingLevel: PromptThinkingLevel = 'low',
+    thinkingLevel: PromptThinkingLevel = 'minimal',
     optimizationMode?: OptimizationMode,
     abortSignal?: AbortSignal,
 ): Promise<string> => {

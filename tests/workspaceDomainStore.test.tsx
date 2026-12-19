@@ -448,4 +448,23 @@ describe('workspaceDomainStore', () => {
         // Stale turn-1 metadata resolution must be ignored so turn-2's metadata remains active
         expect(latestMetadata).toMatchObject({ prompt: 'Turn 2 sidecar prompt' });
     });
+
+    it('defaults promptThinkingLevel to minimal, migrates saved low to minimal, and preserves minimal/medium/high', () => {
+        window.localStorage.removeItem('nb_prompt_thinking_level');
+        expect(createWorkspaceDomainStore(EMPTY_WORKSPACE_SNAPSHOT).getState().runtime.promptThinkingLevel).toBe(
+            'minimal',
+        );
+
+        window.localStorage.setItem('nb_prompt_thinking_level', 'low');
+        expect(createWorkspaceDomainStore(EMPTY_WORKSPACE_SNAPSHOT).getState().runtime.promptThinkingLevel).toBe(
+            'minimal',
+        );
+
+        for (const level of ['minimal', 'medium', 'high'] as const) {
+            window.localStorage.setItem('nb_prompt_thinking_level', level);
+            expect(createWorkspaceDomainStore(EMPTY_WORKSPACE_SNAPSHOT).getState().runtime.promptThinkingLevel).toBe(
+                level,
+            );
+        }
+    });
 });

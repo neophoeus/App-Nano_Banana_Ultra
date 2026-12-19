@@ -343,7 +343,7 @@ function ComposerSettingsPanel({
     settingsLocked = false,
     onToggleSettingsLock,
     showNotification,
-    promptThinkingLevel = 'low',
+    promptThinkingLevel = 'minimal',
     onPromptThinkingLevelChange,
     onOpenMetadataViewer,
 }: ComposerSettingsPanelProps) {
@@ -1138,22 +1138,26 @@ function ComposerSettingsPanel({
                                     className="flex items-center gap-0.5 rounded-full border border-slate-200/80 bg-slate-100/90 p-0.5 shadow-sm dark:border-slate-800 dark:bg-slate-900/90"
                                     title={t('promptThinkingLevel')}
                                 >
-                                    {(['low', 'medium', 'high'] as const).map((level) => {
-                                        const isSelected = (promptThinkingLevel || 'low') === level;
+                                    {(['minimal', 'medium', 'high'] as const).map((level) => {
+                                        const normalizedPromptThinkingLevel =
+                                            !promptThinkingLevel || promptThinkingLevel === 'low'
+                                                ? 'minimal'
+                                                : promptThinkingLevel;
+                                        const isSelected = normalizedPromptThinkingLevel === level;
                                         const label =
-                                            level === 'low'
-                                                ? t('promptThinkingLevelLow')
+                                            level === 'minimal'
+                                                ? t('promptThinkingLevelMinimal')
                                                 : level === 'medium'
                                                   ? t('promptThinkingLevelMedium')
                                                   : t('promptThinkingLevelHigh');
                                         const tooltip =
-                                            level === 'low'
-                                                ? t('promptThinkingLevelLowTooltip')
+                                            level === 'minimal'
+                                                ? t('promptThinkingLevelMinimalTooltip')
                                                 : level === 'medium'
                                                   ? t('promptThinkingLevelMediumTooltip')
                                                   : t('promptThinkingLevelHighTooltip');
                                         const renderIcon = () => {
-                                            if (level === 'low') return <LightningIcon className="h-3 w-3" />;
+                                            if (level === 'minimal') return <LightningIcon className="h-3 w-3" />;
                                             if (level === 'medium') return <BrainIcon className="h-3 w-3" />;
                                             return <MicroscopeIcon className="h-3 w-3" />;
                                         };

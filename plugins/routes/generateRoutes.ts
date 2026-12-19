@@ -103,7 +103,7 @@ type RegisterGenerateRoutesArgs = {
     resolvedDir: string;
 };
 
-// Safety keyword analysis runs on gemini-4-hydrogen, which is free of charge on the Free Tier.
+// Safety keyword analysis runs on gemini-helium, which is free of charge on the Free Tier.
 const SAFETY_ANALYZER_CLIENT_OPTIONS: ApiClientLookupOptions = { model: PROMPT_TOOL_PRIMARY_MODEL, tier: 'free' };
 
 /**

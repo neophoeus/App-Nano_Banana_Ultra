@@ -23,6 +23,7 @@ export const PART_MEDIA_RESOLUTION_LEVEL: Record<string, PartMediaResolutionLeve
 };
 
 const EXTRA_SUPPORTED_PER_PART_MODELS = new Set<string>([
+    'gemini-helium',
     'gemini-4-hydrogen',
     'gemini-4-argon',
     'gemini-3.8-flash',
@@ -56,7 +57,7 @@ export function supportsModelPerPartMediaResolution(model?: string | null): bool
     }
 
     // Gemini 3, Gemini 4, and Nano Banana family models support per-part media resolution
-    return /^(gemini-3|gemini-4|gemini-nano-banana-2|gemini-nano-banana-3)/i.test(normalizedModel);
+    return /^(gemini-3|gemini-4|gemini-helium|gemini-nano-banana-2|gemini-nano-banana-3)/i.test(normalizedModel);
 }
 
 export function resolveRoleMediaResolution(params: {

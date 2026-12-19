@@ -133,7 +133,7 @@ export type ImageModel =
     | 'gemini-3.1-flash-lite-image';
 export type OutputFormat = 'images-only' | 'images-and-text';
 export type ThinkingLevel = 'disabled' | 'minimal' | 'medium' | 'high';
-export type PromptThinkingLevel = 'low' | 'medium' | 'high';
+export type PromptThinkingLevel = 'minimal' | 'low' | 'medium' | 'high';
 export type GroundingMode = 'off' | 'google-search' | 'image-search' | 'google-search-plus-image-search';
 export type StickySendIntent = 'independent' | 'memory';
 export type OptimizationMode = 'quality' | 'eco';

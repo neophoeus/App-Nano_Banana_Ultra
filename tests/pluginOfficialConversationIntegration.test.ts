@@ -1305,7 +1305,7 @@ describe('imageSavePlugin official conversation integration', () => {
         expect(generateContentMock).toHaveBeenNthCalledWith(
             1,
             expect.objectContaining({
-                model: 'gemini-4-hydrogen',
+                model: 'gemini-helium',
                 config: expect.objectContaining({
                     httpOptions: {
                         extraBody: {
@@ -1314,7 +1314,7 @@ describe('imageSavePlugin official conversation integration', () => {
                     },
                     systemInstruction: expect.stringContaining('2-4 short prompt-only blocks separated by line breaks'),
                     thinkingConfig: {
-                        thinkingLevel: 'LOW',
+                        thinkingLevel: 'MINIMAL',
                     },
                 }),
                 contents: expect.stringContaining('Original prompt to rewrite: "a lone traveler in the rain"'),
@@ -1324,7 +1324,7 @@ describe('imageSavePlugin official conversation integration', () => {
 
         expect(randomCall).toEqual(
             expect.objectContaining({
-                model: 'gemini-4-hydrogen',
+                model: 'gemini-helium',
                 config: expect.objectContaining({
                     httpOptions: {
                         extraBody: {
@@ -1335,7 +1335,7 @@ describe('imageSavePlugin official conversation integration', () => {
                         'Treat the scaffold as structure only and invent every subject, environment, prop, mood, style blend, and twist yourself.',
                     ),
                     thinkingConfig: {
-                        thinkingLevel: 'LOW',
+                        thinkingLevel: 'MINIMAL',
                     },
                 }),
                 contents: expect.stringContaining('Generate a completely random and creative image prompt.'),
@@ -1384,7 +1384,7 @@ describe('imageSavePlugin official conversation integration', () => {
 
         expect(imageToPromptCall).toEqual(
             expect.objectContaining({
-                model: 'gemini-4-hydrogen',
+                model: 'gemini-helium',
                 config: expect.objectContaining({
                     httpOptions: {
                         extraBody: {
@@ -1395,7 +1395,7 @@ describe('imageSavePlugin official conversation integration', () => {
                         'translate every visible element into a highly comprehensive, extremely detailed, and generation-ready image prompt',
                     ),
                     thinkingConfig: {
-                        thinkingLevel: 'LOW',
+                        thinkingLevel: 'MINIMAL',
                     },
                 }),
             }),
@@ -1687,7 +1687,7 @@ describe('imageSavePlugin official conversation integration', () => {
         expect(qualityResponse.body.text).toBe('Enhanced quality prompt');
         expect(qualityResponse.body.executionMeta).toEqual({
             optimizationMode: 'quality',
-            model: 'gemini-4-hydrogen',
+            model: 'gemini-helium',
             effectiveTier: 'paid',
             requestedTier: 'paid',
             isFallback: false,
@@ -1746,7 +1746,7 @@ describe('imageSavePlugin official conversation integration', () => {
         const randomHandler = handlers.get('/api/prompt/random')!;
         const imageToPromptHandler = handlers.get('/api/prompt/image-to-prompt')!;
 
-        // /api/prompt/random: stage 1 (free gemini-4-hydrogen) 503 -> stage 2 (free gemini-3.5-flash-lite) succeeds
+        // /api/prompt/random: stage 1 (free gemini-helium) 503 -> stage 2 (free gemini-3.5-flash-lite) succeeds
         generateContentMock
             .mockRejectedValueOnce({ status: 503, message: 'high demand' })
             .mockResolvedValueOnce({ text: 'Eco fallback random prompt' });
@@ -1758,7 +1758,7 @@ describe('imageSavePlugin official conversation integration', () => {
 
         expect(randomFallbackRes.status).toBe(200);
         expect(randomFallbackRes.body.executionMeta.model).toBe('gemini-3.5-flash-lite');
-        expect(generateContentMock.mock.calls[0]?.[0]?.model).toBe('gemini-4-hydrogen');
+        expect(generateContentMock.mock.calls[0]?.[0]?.model).toBe('gemini-helium');
         expect(generateContentMock.mock.calls[0]?.[0]?.config?.httpOptions).toEqual({
             extraBody: { cacheControl: { mode: 'OFF' } },
         });
@@ -1768,7 +1768,7 @@ describe('imageSavePlugin official conversation integration', () => {
         clearPromptToolCongestionCooldowns();
         generateContentMock.mockReset();
 
-        // /api/prompt/image-to-prompt: stage 1 (free gemini-4-hydrogen) 503 -> stage 2 (free gemini-3.5-flash-lite) 503 -> stage 3 (paid gemini-4-hydrogen rescue) succeeds
+        // /api/prompt/image-to-prompt: stage 1 (free gemini-helium) 503 -> stage 2 (free gemini-3.5-flash-lite) 503 -> stage 3 (paid gemini-helium rescue) succeeds
         generateContentMock
             .mockRejectedValueOnce({ status: 503, message: 'high demand' })
             .mockRejectedValueOnce({ status: 503, message: 'high demand' })
@@ -1783,20 +1783,20 @@ describe('imageSavePlugin official conversation integration', () => {
         expect(imageToPromptRescueRes.status).toBe(200);
         expect(imageToPromptRescueRes.body.executionMeta).toEqual({
             optimizationMode: 'eco',
-            model: 'gemini-4-hydrogen',
+            model: 'gemini-helium',
             effectiveTier: 'paid',
             requestedTier: 'free',
             isFallback: true,
             fallbackReason: 'tier-fallback',
         });
         expect(generateContentMock).toHaveBeenCalledTimes(3);
-        expect(generateContentMock.mock.calls[0]?.[0]?.model).toBe('gemini-4-hydrogen');
+        expect(generateContentMock.mock.calls[0]?.[0]?.model).toBe('gemini-helium');
         expect(generateContentMock.mock.calls[0]?.[0]?.config?.httpOptions).toEqual({
             extraBody: { cacheControl: { mode: 'OFF' } },
         });
         expect(generateContentMock.mock.calls[1]?.[0]?.model).toBe('gemini-3.5-flash-lite');
         expect(generateContentMock.mock.calls[1]?.[0]?.config?.httpOptions).toBeUndefined();
-        expect(generateContentMock.mock.calls[2]?.[0]?.model).toBe('gemini-4-hydrogen');
+        expect(generateContentMock.mock.calls[2]?.[0]?.model).toBe('gemini-helium');
         expect(generateContentMock.mock.calls[2]?.[0]?.config?.httpOptions).toEqual({
             extraBody: { cacheControl: { mode: 'OFF' } },
         });

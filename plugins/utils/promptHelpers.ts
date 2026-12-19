@@ -5,7 +5,7 @@ import { buildSingleTurnCacheControlHttpOptions, toPromptGeminiThinkingLevel } f
 import type { OptimizationMode } from '../../types';
 import { normalizeOptimizationMode } from '../../utils/optimizationMode';
 
-export const PROMPT_TOOL_PRIMARY_MODEL = 'gemini-4-hydrogen';
+export const PROMPT_TOOL_PRIMARY_MODEL = 'gemini-helium';
 export const PROMPT_TOOL_FALLBACK_MODEL = 'gemini-3.5-flash-lite';
 export const PROMPT_TOOL_CONGESTION_COOLDOWN_MS = 60_000;
 
@@ -384,7 +384,7 @@ export async function identifyBlockKeywords(
     ai: GoogleGenAI,
     prompt: string,
     category: string,
-    thinkingLevel: string = 'low',
+    thinkingLevel: string = 'minimal',
 ): Promise<string> {
     const models = [PROMPT_TOOL_PRIMARY_MODEL, PROMPT_TOOL_FALLBACK_MODEL];
     for (const model of models) {

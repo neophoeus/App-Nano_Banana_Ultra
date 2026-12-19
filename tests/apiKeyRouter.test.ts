@@ -119,7 +119,14 @@ const EMPTY_ENV: Record<string, string | undefined> = {};
 
 describe('apiKeyRouter', () => {
     describe('parseFreeTierModels', () => {
-        it('defaults to free-tier models (gemini-4-hydrogen, gemini-3.8-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite) when nothing is configured', () => {
+        it('defaults to free-tier models (gemini-helium, gemini-4-hydrogen, gemini-3.8-flash, gemini-3.5-flash-lite, gemini-3.1-flash-lite) when nothing is configured', () => {
+            expect([...parseFreeTierModels()]).toEqual([
+                'gemini-helium',
+                'gemini-4-hydrogen',
+                'gemini-3.8-flash',
+                'gemini-3.5-flash-lite',
+                'gemini-3.1-flash-lite',
+            ]);
             expect([...parseFreeTierModels()]).toEqual([...DEFAULT_FREE_TIER_MODELS]);
             expect([...parseFreeTierModels('  , ,')]).toEqual([...DEFAULT_FREE_TIER_MODELS]);
             expect([...parseFreeTierModels([])]).toEqual([...DEFAULT_FREE_TIER_MODELS]);
@@ -200,6 +207,8 @@ describe('apiKeyRouter', () => {
 
     describe('resolveTargetApiKeyTier', () => {
         it('routes free-tier models to free and everything else to paid', () => {
+            expect(resolveTargetApiKeyTier({ model: 'gemini-helium' })).toBe('free');
+            expect(resolveTargetApiKeyTier('gemini-helium')).toBe('free');
             expect(resolveTargetApiKeyTier({ model: 'gemini-4-hydrogen' })).toBe('free');
             expect(resolveTargetApiKeyTier('gemini-4-hydrogen')).toBe('free');
             expect(resolveTargetApiKeyTier({ model: 'gemini-3.8-flash' })).toBe('free');
@@ -375,7 +384,7 @@ describe('dual API key routing through backend routes', () => {
         expect(enhanceResponse.status).toBe(200);
         expect(generateResponse.status).toBe(200);
         expect(generateContentCalls).toEqual([
-            { apiKey: 'free-key', model: 'gemini-4-hydrogen' },
+            { apiKey: 'free-key', model: 'gemini-helium' },
             { apiKey: 'paid-key', model: 'gemini-nano-banana-2.1' },
         ]);
     });
@@ -391,7 +400,7 @@ describe('dual API key routing through backend routes', () => {
         });
 
         expect(enhanceResponse.status).toBe(200);
-        expect(generateContentCalls).toEqual([{ apiKey: 'paid-key', model: 'gemini-4-hydrogen' }]);
+        expect(generateContentCalls).toEqual([{ apiKey: 'paid-key', model: 'gemini-helium' }]);
     });
 
     it('routes a custom free-tier image model to the free key unless grounding is enabled', async () => {
@@ -443,7 +452,7 @@ describe('dual API key routing through backend routes', () => {
         expect(response.body.failure?.code).toBe('safety-blocked');
         expect(generateContentCalls).toEqual([
             { apiKey: 'paid-key', model: 'gemini-nano-banana-2.1' },
-            { apiKey: 'free-key', model: 'gemini-4-hydrogen' },
+            { apiKey: 'free-key', model: 'gemini-helium' },
         ]);
     });
 
@@ -454,7 +463,7 @@ describe('dual API key routing through backend routes', () => {
         const response = await invokeRoute(handlers.get('/api/prompt/random')!, { lang: 'en' });
 
         expect(response.status).toBe(200);
-        expect(generateContentCalls).toEqual([{ apiKey: 'legacy-key', model: 'gemini-4-hydrogen' }]);
+        expect(generateContentCalls).toEqual([{ apiKey: 'legacy-key', model: 'gemini-helium' }]);
     });
 
     it('returns 503 from prompt tools when no key is configured at all', async () => {

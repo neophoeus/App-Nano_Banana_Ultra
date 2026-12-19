@@ -91,17 +91,20 @@ describe('optimizationMode domain logic and contracts', () => {
     });
 
     describe('resolveEffectivePromptThinkingLevel', () => {
-        it('converges prompt tools to low thinking in eco mode', () => {
-            expect(resolveEffectivePromptThinkingLevel('high', 'eco')).toBe('low');
-            expect(resolveEffectivePromptThinkingLevel('medium', 'eco')).toBe('low');
-            expect(resolveEffectivePromptThinkingLevel('low', 'eco')).toBe('low');
+        it('converges prompt tools to minimal thinking in eco mode', () => {
+            expect(resolveEffectivePromptThinkingLevel('high', 'eco')).toBe('minimal');
+            expect(resolveEffectivePromptThinkingLevel('medium', 'eco')).toBe('minimal');
+            expect(resolveEffectivePromptThinkingLevel('low', 'eco')).toBe('minimal');
+            expect(resolveEffectivePromptThinkingLevel('minimal', 'eco')).toBe('minimal');
         });
 
-        it('retains user prompt thinking level in quality mode', () => {
+        it('retains user prompt thinking level in quality mode and defaults to minimal', () => {
             expect(resolveEffectivePromptThinkingLevel('high', 'quality')).toBe('high');
             expect(resolveEffectivePromptThinkingLevel('medium', 'quality')).toBe('medium');
             expect(resolveEffectivePromptThinkingLevel('low', 'quality')).toBe('low');
-            expect(resolveEffectivePromptThinkingLevel(null, 'quality')).toBe('low');
+            expect(resolveEffectivePromptThinkingLevel('minimal', 'quality')).toBe('minimal');
+            expect(resolveEffectivePromptThinkingLevel(null, 'quality')).toBe('minimal');
+            expect(resolveEffectivePromptThinkingLevel(undefined, 'quality')).toBe('minimal');
         });
     });
 

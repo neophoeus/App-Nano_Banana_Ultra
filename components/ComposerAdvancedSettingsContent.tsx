@@ -76,9 +76,7 @@ export default function ComposerAdvancedSettingsContent({
         capability.outputFormats.length > 1 || supportsThinkingLevelControl || capability.supportsTemperature;
     const hasRightColumnContent = hasGroundingCard;
     const showGroundingResolutionWarning =
-        (imageModel === 'gemini-nano-banana-3' ||
-            imageModel === 'gemini-nano-banana-2.1' ||
-            imageModel === 'gemini-3.1-flash-image') &&
+        (imageModel === 'gemini-nano-banana-2.1' || imageModel === 'gemini-3.1-flash-image') &&
         (groundingMode === 'image-search' || groundingMode === 'google-search-plus-image-search');
     const layoutClassName =
         hasLeftColumnContent && hasRightColumnContent
@@ -255,7 +253,7 @@ export default function ComposerAdvancedSettingsContent({
                                 </div>
                             )}
 
-                            {hasImageSearchGroundingOption && (
+                            {hasImageSearchGroundingOption && imageModel !== 'gemini-nano-banana-3' && (
                                 <div
                                     data-testid="composer-advanced-grounding-guide"
                                     className="rounded-2xl border border-slate-200/80 bg-white/75 px-3 py-2 text-xs leading-relaxed text-gray-700 dark:border-slate-700/80 dark:bg-slate-900/70 dark:text-gray-200"

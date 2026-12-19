@@ -135,13 +135,13 @@ describe('usePromptTools', () => {
         await act(async () => {
             await latestHook?.handleSmartRewrite();
         });
-        expect(enhancePromptWithGeminiMock).toHaveBeenCalledWith('hola mundo', 'es', 'low');
+        expect(enhancePromptWithGeminiMock).toHaveBeenCalledWith('hola mundo', 'es', 'minimal');
         expect(prompt).toBe(rewrittenPrompt);
 
         await act(async () => {
             await latestHook?.handleSurpriseMe();
         });
-        expect(generateRandomPromptMock).toHaveBeenCalledWith('es', 'low');
+        expect(generateRandomPromptMock).toHaveBeenCalledWith('es', 'minimal');
         expect(prompt).toBe(randomPrompt);
         expect(logs).toEqual(['Rewrite ok.', 'Random ok.']);
     });
@@ -221,7 +221,7 @@ describe('usePromptTools', () => {
         });
 
         expect(prepareImageAssetFromFileMock).toHaveBeenCalledWith(imageFile, 3072);
-        expect(generatePromptFromImageMock).toHaveBeenCalledWith('data:image/png;base64,AAA', 'es', 'low');
+        expect(generatePromptFromImageMock).toHaveBeenCalledWith('data:image/png;base64,AAA', 'es', 'minimal');
         expect(prompt).toBe(imagePrompt);
         expect(logs).toEqual(['Image prompt ok.']);
     });
@@ -288,7 +288,7 @@ describe('usePromptTools', () => {
         generateRandomPromptMock.mockResolvedValue('random prompt idea');
         consumeLastPromptToolExecutionMetaMock.mockReturnValue({
             optimizationMode: 'eco',
-            model: 'gemini-4-hydrogen',
+            model: 'gemini-helium',
             effectiveTier: 'paid',
             requestedTier: 'free',
             isFallback: true,
@@ -311,7 +311,7 @@ describe('usePromptTools', () => {
         enhancePromptWithGeminiMock.mockResolvedValue('enhanced clean idea');
         consumeLastPromptToolExecutionMetaMock.mockReturnValue({
             optimizationMode: 'quality',
-            model: 'gemini-4-hydrogen',
+            model: 'gemini-helium',
             effectiveTier: 'paid',
             requestedTier: 'paid',
             isFallback: false,
