@@ -1,5 +1,24 @@
 # Changelog
 
+## v5.13.0 - 2026-12-20
+
+- Release title: Nano Banana Ultra 5.13.0 - Nano Banana 3 Editor Studio: Region Masking, Direct Upscale, Layer Studio & In-Image Text Retouch
+- Release summary:
+    - **Region Selection, Mask Eraser & Localized `v1beta` Hard Mask Edit (`utils/nb3EditorStudio.ts`, `components/ImageEditor.tsx`, `plugins/utils/nb3Interactions.ts`, `plugins/routes/generateRoutes.ts`)**:
+        - Added Rectangle Box Selection (`rect`) and Mask Eraser (`eraser`) tools alongside Brush in `inpaint` mask mode, with safe `pointercancel` vs `pointerup` draft rectangle cleanup, `loadedSourceUrlRef` stale-image clearing, and `hasActiveMaskShapes` checks.
+        - On `gemini-nano-banana-3`, submits clean `base_image` and matching-dimension lossless binary PNG `mask` payloads (`#FFFFFF` edits, `#000000` preserved) over the Gemini `v1beta` Interactions API (`Api-Revision: 2026-05-20`, `ImageContent.annotations`), while falling back to the legacy `#00ff00` composite on non-NB3 models and Queue Batch submissions.
+        - Added a REST `fetch` fallback using the registered router API key with a 300s timeout, pre-abort check, and control-character-sanitized upstream error text; rejected NB3 Studio requests on `/api/images/generate-stream` with HTTP `400`.
+    - **NB3 Outpaint Hard Mask & Direct Upscale Toggle (`components/ImageEditor.tsx`, `utils/nb3EditorStudio.ts`, `plugins/utils/nb3Interactions.ts`)**:
+        - Upgraded `outpaint` on `gemini-nano-banana-3` to send a clean transformed frame `base_image` plus binary margin `mask` when blank margins exist.
+        - Added a Direct Upscale toggle in `outpaint` mode using `generation_config.image_config: { task: 'upscale' }` (`2K` / `4K` / `8K`, image-only input with no text prompt, `aspect_ratio`, or `tools`), gating `8K` on source longest edge >= 2048px and displaying model notices for non-NB3 models.
+    - **Layer Studio Mode & In-Image Text Retouch Inspector (`components/EditorLayerStudioPanel.tsx`, `components/ImageEditor.tsx`, `App.tsx`, `types.ts`, `utils/generationMode.ts`, `hooks/useWorkspaceOrchestrator.ts`, `hooks/useWorkspaceEditorActions.ts`, `hooks/usePerformGeneration.ts`, `services/geminiService.ts`)**:
+        - Added the 4th editor mode `'layers'` with interactive layer stack, memoized visibility persistence across re-renders, alpha checkerboard toggle, protocol-safe download links (`isSafeLayerDownloadHref`), "Edit Selected Layer in Retouch", and one-click NB3 actions: Registered Layer Decomposition (3–6 aligned PNG layers, `thinking_level: 'high'`), Transparent Cutout (`background: 'transparent'` with two-pass PNG sparse-alpha cleanup preserving multi-row Up/Average/Paeth filters), and single-turn Layered Vector SVG (`task: 'svg_layering'`).
+        - Added a collapsible Localized Text Retouch Inspector in `inpaint` mask mode supporting `targetText`, optional `originalText`, font presets/custom font, `#HEX` brand color, and scene style preservation, backed by `sanitizePromptQuotedText` (control-char stripping, whitespace collapsing, 240-char cap, and backslash/quote escaping).
+    - **Security Hardening, 9-Language Localization & Automated Tests (`plugins/utils/nb3Interactions.ts`, `utils/translations/*.ts`, `tests/*`)**:
+        - Enforced PNG bounds (`16,384` max dimension, `100,000,000` max pixels, `256 MiB` max inflated bytes, `maxOutputLength`), non-positive dimension rejection, 14-image `hard_mask_edit` cap, input/output MIME allowlists, and safe `typeof` task validation without throwing on hostile objects.
+        - Added 46 new localized keys across all 9 supported languages (`en`, `zh_TW`, `zh_CN`, `ja`, `ko`, `es`, `fr`, `de`, `ru`) with full parity.
+        - Added `tests/nb3EditorStudio.test.ts`, `tests/nb3Interactions.test.ts`, and `tests/ImageEditor.nb3Studio.test.tsx`, verified by `npm.cmd run typecheck` (0 errors), 135 Vitest test files (1,265 tests passing), and `npm.cmd run build` (2.31s).
+
 ## v5.12.0 - 2026-12-19
 
 - Release title: Nano Banana Ultra 5.12.0 - Auxiliary Prompt Model Upgrade to `gemini-helium`, Default/Eco `minimal` Prompt Thinking & NB3 Image Search 1K Warning Cleanup

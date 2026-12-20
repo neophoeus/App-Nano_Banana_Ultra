@@ -753,7 +753,8 @@ export function useWorkspaceOrchestrator() {
         [t],
     );
 
-    const activeEditorLockedAspectRatio = isEditing && editorMode === 'inpaint' ? editorRetouchLockedRatio : null;
+    const activeEditorLockedAspectRatio =
+        isEditing && (editorMode === 'inpaint' || editorMode === 'layers') ? editorRetouchLockedRatio : null;
     const compatibleEditorLockedModels = useMemo(
         () =>
             activeEditorLockedAspectRatio

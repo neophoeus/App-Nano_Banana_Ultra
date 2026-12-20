@@ -6,6 +6,10 @@ export type GenerationModeKind =
     | 'retouch'
     | 'reframe'
     | 'revolve'
+    | 'upscale'
+    | 'layer-decomposition'
+    | 'transparent-cutout'
+    | 'svg-layering'
     | 'unknown';
 
 const normalizeModeValue = (mode?: string | null): string => mode?.trim().toLowerCase() || '';
@@ -34,6 +38,22 @@ export const normalizeGenerationModeKind = (mode?: string | null): GenerationMod
 
     if (includesAny(normalizedMode, ['text to image', 'text-to-image', 'txt2img'])) {
         return 'text-to-image';
+    }
+
+    if (includesAny(normalizedMode, ['direct upscale', 'direct-upscale'])) {
+        return 'upscale';
+    }
+
+    if (includesAny(normalizedMode, ['layer decomposition', 'layer-decomposition'])) {
+        return 'layer-decomposition';
+    }
+
+    if (includesAny(normalizedMode, ['transparent cutout', 'transparent-cutout'])) {
+        return 'transparent-cutout';
+    }
+
+    if (includesAny(normalizedMode, ['svg layering', 'svg-layering'])) {
+        return 'svg-layering';
     }
 
     if (includesAny(normalizedMode, ['inpaint', 'inpainting', 'retouch'])) {
@@ -67,6 +87,14 @@ export const getGenerationModeTranslationKey = (mode?: string | null): string | 
             return 'modeOutpaint';
         case 'revolve':
             return 'modeRevolve';
+        case 'upscale':
+            return 'generationModeDirectUpscale';
+        case 'layer-decomposition':
+            return 'generationModeLayerDecomposition';
+        case 'transparent-cutout':
+            return 'generationModeTransparentCutout';
+        case 'svg-layering':
+            return 'generationModeSvgLayering';
         default:
             return null;
     }
@@ -86,5 +114,14 @@ export const isEditingGenerationMode = (mode?: string | null, editingInput?: str
     }
 
     const kind = normalizeGenerationModeKind(mode);
-    return kind === 'editor-edit' || kind === 'retouch' || kind === 'reframe' || kind === 'revolve';
+    return (
+        kind === 'editor-edit' ||
+        kind === 'retouch' ||
+        kind === 'reframe' ||
+        kind === 'revolve' ||
+        kind === 'upscale' ||
+        kind === 'layer-decomposition' ||
+        kind === 'transparent-cutout' ||
+        kind === 'svg-layering'
+    );
 };

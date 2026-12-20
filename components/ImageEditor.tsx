@@ -1,10 +1,31 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import Button from './Button';
+import { EditorLayerStudioPanel, EditorTextRetouchInspector } from './EditorLayerStudioPanel';
 import { WORKSPACE_EDITOR_Z_INDEX } from '../constants/workspaceOverlays';
-import { EditorMode, ImageSize, AspectRatio, ImageModel } from '../types';
+import {
+    EditorLayerItem,
+    EditorMode,
+    ImageSize,
+    AspectRatio,
+    ImageModel,
+    Nb3StudioRequestPayload,
+    Nb3TextEditSpec,
+} from '../types';
 import { Language, getTranslation } from '../utils/translations';
 import { MODEL_CAPABILITIES } from '../constants';
-import { buildEditorPrompt } from '../utils/editorPromptBuilder';
+import { analyzeOutpaintGeometry, buildEditorPrompt } from '../utils/editorPromptBuilder';
+import {
+    buildLocalizedTextEditPrompt,
+    canDirectUpscaleTo8K,
+    exportBinaryMaskDataUrl,
+    exportOutpaintHardMaskPair,
+    hasActiveMaskShapes,
+    normalizeSelectionRect,
+    renderMaskShapesToCompositeCanvas,
+    renderMaskShapesToOverlayCanvas,
+    type MaskShape,
+    type SelectionRect,
+} from '../utils/nb3EditorStudio';
 import {
     appendPointToLatestStroke,
     applyPanDelta,
@@ -90,6 +111,7 @@ interface ImageEditorProps {
         characterImages?: string[],
         targetRatio?: AspectRatio,
         sourceImageInput?: string,
+        nb3StudioRequest?: Nb3StudioRequestPayload,
     ) => void;
     onQueueBatch?: (
         prompt: string,
@@ -109,6 +131,7 @@ interface ImageEditorProps {
     error?: string | null;
     onErrorClear?: () => void;
     imageModel: ImageModel;
+    initialLayers?: EditorLayerItem[];
     leftDockTopOffset?: number | null;
 }
 
@@ -183,9 +206,15 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
     error,
     onErrorClear,
     imageModel,
+    initialLayers,
     leftDockTopOffset = null,
 }) => {
     const t = (key: string) => getTranslation(currentLanguage, key);
+    const isNb3Model = imageModel === 'gemini-nano-banana-3';
+    const [activeSourceUrl, setActiveSourceUrl] = useState<string>(initialImageUrl);
+    useEffect(() => {
+        setActiveSourceUrl(initialImageUrl);
+    }, [initialImageUrl]);
 
     // --- Core State ---
     const [retouchMode, setRetouchMode] = useState<RetouchMode>('mask'); // Default to Mask (original behavior)
@@ -228,6 +257,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
     // --- Image & Canvas Data ---
     const [imgElement, setImgElement] = useState<HTMLImageElement | null>(null);
     const [originalDims, setOriginalDims] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+    const loadedSourceUrlRef = useRef<string | null>(null);
 
     // --- Dynamic Brush Scaling ---
     // Calculates a multiplier based on image size relative to 1K (1024px).
@@ -238,11 +268,73 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
     const [viewport, setViewport] = useState<ViewportState>({ x: 0, y: 0, zoom: 0.5 });
 
     // --- Tools State ---
-    const [activeTool, setActiveTool] = useState<'pan' | 'brush' | 'pen' | 'text'>('brush');
+    const [activeTool, setActiveTool] = useState<'pan' | 'brush' | 'rect' | 'eraser' | 'pen' | 'text'>('brush');
 
     // Mask State
     const [brushSize, setBrushSize] = useState(40);
-    const [maskHistory, setMaskHistory] = useState<WorkspaceHistoryState<DrawPath[]>>(() => createHistoryState([]));
+    const [maskHistory, setMaskHistory] = useState<WorkspaceHistoryState<MaskShape[]>>(() => createHistoryState([]));
+    const [draftRect, setDraftRect] = useState<SelectionRect | null>(null);
+    const draftRectRef = useRef<SelectionRect | null>(null);
+    const rectDragStartRef = useRef<{ x: number; y: number } | null>(null);
+    const clearDraftRectState = useCallback(() => {
+        rectDragStartRef.current = null;
+        draftRectRef.current = null;
+        setDraftRect(null);
+    }, []);
+    const lastLayerStudioTaskRef = useRef<'layer_decomposition' | 'transparent_cutout' | 'svg_layering'>(
+        'layer_decomposition',
+    );
+    const [showTextRetouchInspector, setShowTextRetouchInspector] = useState(false);
+    const [textEditSpec, setTextEditSpec] = useState<Nb3TextEditSpec>({
+        targetText: '',
+        originalText: '',
+        fontFamily: '',
+        brandHex: '',
+        preserveSceneStyle: true,
+    });
+
+    // NB3 Direct Upscale (Outpaint mode)
+    const [isDirectUpscaleEnabled, setIsDirectUpscaleEnabled] = useState(false);
+
+    // Layer Studio State
+    const [layers, setLayers] = useState<EditorLayerItem[]>(() => initialLayers ?? []);
+    const [selectedLayerId, setSelectedLayerId] = useState<string | null>(() => initialLayers?.[0]?.id ?? null);
+    const [showLayerCheckerboard, setShowLayerCheckerboard] = useState(true);
+    const lastInitialLayersKeyRef = useRef<string>(
+        (initialLayers ?? []).map((layer) => `${layer.id}:${layer.imageUrl}`).join('|'),
+    );
+
+    useEffect(() => {
+        const nextLayers = initialLayers ?? [];
+        const nextKey = nextLayers.map((layer) => `${layer.id}:${layer.imageUrl}`).join('|');
+        if (nextKey !== lastInitialLayersKeyRef.current) {
+            lastInitialLayersKeyRef.current = nextKey;
+            setLayers(nextLayers);
+            setSelectedLayerId((prev) =>
+                prev && nextLayers.some((layer) => layer.id === prev) ? prev : (nextLayers[0]?.id ?? null),
+            );
+            return;
+        }
+        setLayers((prev) => {
+            if (prev.length !== nextLayers.length) {
+                return nextLayers;
+            }
+            const nextById = new Map(nextLayers.map((layer) => [layer.id, layer]));
+            let changed = false;
+            const merged = prev.map((existing) => {
+                const incoming = nextById.get(existing.id);
+                if (!incoming) {
+                    return existing;
+                }
+                if (existing.label !== incoming.label || existing.mimeType !== incoming.mimeType) {
+                    changed = true;
+                    return { ...existing, label: incoming.label, mimeType: incoming.mimeType };
+                }
+                return existing;
+            });
+            return changed ? merged : prev;
+        });
+    }, [initialLayers]);
 
     // Doodle State
     const [doodleHistory, setDoodleHistory] = useState<WorkspaceHistoryState<DoodleOverlayState>>(() =>
@@ -365,18 +457,28 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
     }, [activeTool, mode, retouchMode]);
 
     useEffect(() => {
+        clearDraftRectState();
         setInteractionState('idle');
-    }, [mode]);
+    }, [clearDraftRectState, mode]);
 
     // --- Initialization ---
     useEffect(() => {
-        if (!initialImageUrl) {
+        if (!activeSourceUrl) {
+            loadedSourceUrlRef.current = null;
+            setImgElement(null);
+            setOriginalDims({ w: 0, h: 0 });
             return undefined;
+        }
+
+        if (loadedSourceUrlRef.current !== null && loadedSourceUrlRef.current !== activeSourceUrl) {
+            loadedSourceUrlRef.current = null;
+            setImgElement(null);
+            setOriginalDims({ w: 0, h: 0 });
         }
 
         let cancelled = false;
         const resolveAndLoad = () => {
-            const effectiveSrc = initialImageUrl;
+            const effectiveSrc = activeSourceUrl;
 
             const img = new Image();
             img.crossOrigin = 'anonymous';
@@ -385,8 +487,10 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     return;
                 }
 
-                const w = initialPreparedSource?.width || img.width;
-                const h = initialPreparedSource?.height || img.height;
+                loadedSourceUrlRef.current = effectiveSrc;
+                const usePreparedDims = effectiveSrc === initialImageUrl;
+                const w = (usePreparedDims ? initialPreparedSource?.width : undefined) || img.width;
+                const h = (usePreparedDims ? initialPreparedSource?.height : undefined) || img.height;
 
                 setOriginalDims({ w, h });
                 setImgElement(img);
@@ -396,6 +500,14 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     setViewport(fitImageToViewport(w, h, clientWidth, clientHeight));
                 }
             };
+            img.onerror = () => {
+                if (cancelled) {
+                    return;
+                }
+                loadedSourceUrlRef.current = null;
+                setImgElement(null);
+                setOriginalDims({ w: 0, h: 0 });
+            };
             img.src = effectiveSrc;
         };
 
@@ -404,7 +516,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
         return () => {
             cancelled = true;
         };
-    }, [initialImageUrl, initialPreparedSource?.height, initialPreparedSource?.width]);
+    }, [activeSourceUrl, initialImageUrl, initialPreparedSource?.height, initialPreparedSource?.width]);
 
     useEffect(() => {
         const handleKeyDown = (e: KeyboardEvent) => {
@@ -475,7 +587,9 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
 
     // --- Geometry Helpers ---
     const getFrameDims = useCallback(() => {
-        if (mode === 'inpaint' || mode === 'revolve') return { w: originalDims.w, h: originalDims.h };
+        if (mode === 'inpaint' || mode === 'revolve' || mode === 'layers') {
+            return { w: originalDims.w, h: originalDims.h };
+        }
 
         try {
             const ratioStr = ratio || '1:1';
@@ -581,8 +695,8 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
             return;
         }
 
-        // Pan Logic (inpaint / outpaint)
-        if (e.button === 1 || e.buttons === 4 || isSpacePressed || activeTool === 'pan') {
+        // Pan Logic (inpaint / outpaint / layers)
+        if (mode === 'layers' || e.button === 1 || e.buttons === 4 || isSpacePressed || activeTool === 'pan') {
             setInteractionState('panning_viewport');
             setStateStart({ ...viewport });
             return;
@@ -607,6 +721,26 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
 
                     // Focus
                     setTimeout(() => textInputRef.current?.focus(), 10);
+                } else if (retouchMode === 'mask' && activeTool === 'rect') {
+                    setInteractionState('drawing');
+                    const { x, y } = screenToContent(clientX, clientY);
+                    const canvasX = x + originalDims.w / 2;
+                    const canvasY = y + originalDims.h / 2;
+                    rectDragStartRef.current = { x: canvasX, y: canvasY };
+                    draftRectRef.current = null;
+                    setDraftRect(null);
+                } else if (retouchMode === 'mask' && activeTool === 'eraser') {
+                    setInteractionState('drawing');
+                    const { x, y } = screenToContent(clientX, clientY);
+                    const canvasX = x + originalDims.w / 2;
+                    const canvasY = y + originalDims.h / 2;
+                    const newShape: MaskShape = {
+                        kind: 'eraser',
+                        points: [{ x: canvasX, y: canvasY }],
+                        brushSize: brushSize * resolutionScale,
+                        color: '#000000',
+                    };
+                    setMaskHistory((prev) => commitHistoryPresent(prev, [...prev.present, newShape]));
                 } else {
                     // Brush or Doodle Pen
                     setInteractionState('drawing');
@@ -621,15 +755,20 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
 
                     const currentColor = retouchMode === 'doodle' ? doodleColor : '#ff3232';
 
-                    const newPath: DrawPath = {
-                        points: [{ x: canvasX, y: canvasY }],
-                        brushSize: currentBrushSize,
-                        color: currentColor,
-                    };
-
                     if (retouchMode === 'mask') {
-                        setMaskHistory((prev) => commitHistoryPresent(prev, [...prev.present, newPath]));
+                        const newMaskShape: MaskShape = {
+                            kind: 'brush',
+                            points: [{ x: canvasX, y: canvasY }],
+                            brushSize: currentBrushSize,
+                            color: currentColor,
+                        };
+                        setMaskHistory((prev) => commitHistoryPresent(prev, [...prev.present, newMaskShape]));
                     } else {
+                        const newPath: DrawPath = {
+                            points: [{ x: canvasX, y: canvasY }],
+                            brushSize: currentBrushSize,
+                            color: currentColor,
+                        };
                         setDoodleHistory((prev) =>
                             commitHistoryPresent(prev, {
                                 ...prev.present,
@@ -705,9 +844,27 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
             const canvasY = y + originalDims.h / 2;
 
             if (retouchMode === 'mask') {
-                setMaskHistory((prev) =>
-                    replaceHistoryPresent(prev, appendPointToLatestStroke(prev.present, { x: canvasX, y: canvasY })),
-                );
+                if (activeTool === 'rect' && rectDragStartRef.current) {
+                    const nextDraft = normalizeSelectionRect(
+                        rectDragStartRef.current,
+                        { x: canvasX, y: canvasY },
+                        originalDims,
+                    );
+                    draftRectRef.current = nextDraft;
+                    setDraftRect(nextDraft);
+                } else {
+                    setMaskHistory((prev) => {
+                        const last = prev.present[prev.present.length - 1];
+                        if (!last || last.kind === 'rect') {
+                            return prev;
+                        }
+                        const updated: MaskShape = {
+                            ...last,
+                            points: [...last.points, { x: canvasX, y: canvasY }],
+                        };
+                        return replaceHistoryPresent(prev, [...prev.present.slice(0, -1), updated]);
+                    });
+                }
             } else {
                 setDoodleHistory((prev) =>
                     replaceHistoryPresent(prev, {
@@ -720,6 +877,28 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
     };
 
     const handlePointerUp = () => {
+        if (interactionState === 'drawing' && retouchMode === 'mask' && activeTool === 'rect') {
+            const finalizedRect = draftRectRef.current;
+            rectDragStartRef.current = null;
+            draftRectRef.current = null;
+            setDraftRect(null);
+            if (finalizedRect) {
+                setMaskHistory((prev) =>
+                    commitHistoryPresent(prev, [...prev.present, { kind: 'rect', ...finalizedRect, color: '#ff3232' }]),
+                );
+            }
+        } else {
+            rectDragStartRef.current = null;
+            draftRectRef.current = null;
+            if (draftRect !== null) {
+                setDraftRect(null);
+            }
+        }
+        setInteractionState('idle');
+    };
+
+    const handlePointerCancel = () => {
+        clearDraftRectState();
         setInteractionState('idle');
     };
 
@@ -800,9 +979,12 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
             if (ctx) {
                 ctx.clearRect(0, 0, originalDims.w, originalDims.h);
 
-                // Draw Mask Paths
+                // Draw Mask Shapes (Brush, Rect, Eraser + live draft preview)
                 if (retouchMode === 'mask') {
-                    drawStrokesToCanvas(ctx, maskPaths, { strokeStyle: '#ff3232' });
+                    renderMaskShapesToOverlayCanvas(ctx, maskPaths, {
+                        strokeStyle: '#ff3232',
+                        draftRect,
+                    });
                 }
 
                 // Draw Doodle Paths
@@ -819,7 +1001,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                 }
             }
         }
-    }, [maskPaths, doodlePaths, textLabels, originalDims, mode, retouchMode, resolutionScale]);
+    }, [maskPaths, draftRect, doodlePaths, textLabels, originalDims, mode, retouchMode, resolutionScale]);
 
     // --- Mode Switching & History ---
     const handleSwitchMode = (target: EditMode) => {
@@ -881,6 +1063,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
         if (target === 'mask') {
             setDoodleHistory(resetHistoryState({ paths: [], texts: [] }));
         } else {
+            clearDraftRectState();
             setMaskHistory(resetHistoryState([]));
         }
         activateRetouchMode(target);
@@ -889,6 +1072,18 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
 
     const resetTools = (keepPrompt: boolean = false) => {
         setMaskHistory(resetHistoryState([]));
+        draftRectRef.current = null;
+        setDraftRect(null);
+        rectDragStartRef.current = null;
+        setShowTextRetouchInspector(false);
+        setTextEditSpec({
+            targetText: '',
+            originalText: '',
+            fontFamily: '',
+            brandHex: '',
+            preserveSceneStyle: true,
+        });
+        setIsDirectUpscaleEnabled(false);
         setDoodleHistory(resetHistoryState({ paths: [], texts: [] }));
         setImgTransform({ x: 0, y: 0, scale: 1, rotation: 0 });
         setRevolveTransform({ yaw: 0, pitch: 0, panX: 0, panY: 0, zoom: 1 });
@@ -958,9 +1153,90 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
         }
     };
 
+    const canUpscaleTo8K = canDirectUpscaleTo8K(originalDims.w, originalDims.h);
+    const is8KUpscaleBlocked =
+        mode === 'outpaint' && isNb3Model && isDirectUpscaleEnabled && size === '8K' && !canUpscaleTo8K;
+
+    const handleToggleLayerVisibility = useCallback((layerId: string) => {
+        setLayers((prev) =>
+            prev.map((layer) => (layer.id === layerId ? { ...layer, visible: !layer.visible } : layer)),
+        );
+    }, []);
+
+    const handleEditLayerInRetouch = useCallback(
+        (layer: EditorLayerItem) => {
+            setMaskHistory(resetHistoryState([]));
+            setDoodleHistory(resetHistoryState({ paths: [], texts: [] }));
+            rectDragStartRef.current = null;
+            draftRectRef.current = null;
+            setDraftRect(null);
+            setActiveSourceUrl(layer.imageUrl);
+            onModeChange('inpaint');
+            setRetouchMode('mask');
+            setActiveTool('brush');
+        },
+        [onModeChange],
+    );
+
+    const handleRunLayerStudioTask = useCallback(
+        (task: 'layer_decomposition' | 'transparent_cutout' | 'svg_layering') => {
+            if (!isNb3Model || isGenerating || !activeSourceUrl) {
+                return;
+            }
+            lastLayerStudioTaskRef.current = task;
+            const modeLabel =
+                task === 'layer_decomposition'
+                    ? 'Layer Decomposition'
+                    : task === 'transparent_cutout'
+                      ? 'Transparent Cutout'
+                      : 'SVG Layering';
+            onGenerate(prompt.trim(), activeSourceUrl, 1, size, modeLabel, [], [], ratio, undefined, {
+                task,
+                baseImageInput: activeSourceUrl,
+            });
+        },
+        [activeSourceUrl, isGenerating, isNb3Model, onGenerate, prompt, ratio, size],
+    );
+
     // --- Final Generation ---
-    const buildEditorSubmissionPayload = () => {
-        if (!imgElement || originalDims.w === 0) return;
+    const buildEditorSubmissionPayload = (options?: {
+        forceLegacyComposite?: boolean;
+    }): {
+        finalPrompt: string;
+        base64: string;
+        finalModeLabel: string;
+        nb3StudioRequest?: Nb3StudioRequestPayload;
+        targetRatioOverride?: AspectRatio | undefined;
+        hasRatioOverride?: boolean;
+    } | undefined => {
+        if (mode === 'layers' || !imgElement || originalDims.w === 0) return;
+
+        const useNb3Native = isNb3Model && !options?.forceLegacyComposite;
+
+        // Direct Upscale path (image-only v1beta request, no text prompt, no aspect_ratio)
+        if (mode === 'outpaint' && useNb3Native && isDirectUpscaleEnabled) {
+            if (is8KUpscaleBlocked) {
+                return;
+            }
+            const baseCanvas = document.createElement('canvas');
+            baseCanvas.width = originalDims.w;
+            baseCanvas.height = originalDims.h;
+            const baseCtx = baseCanvas.getContext('2d');
+            if (!baseCtx) return;
+            baseCtx.drawImage(imgElement, 0, 0, originalDims.w, originalDims.h);
+            const baseUrl = baseCanvas.toDataURL('image/png');
+            return {
+                finalPrompt: '',
+                base64: baseUrl,
+                finalModeLabel: 'Direct Upscale',
+                nb3StudioRequest: {
+                    task: 'upscale',
+                    baseImageInput: baseUrl,
+                },
+                targetRatioOverride: undefined,
+                hasRatioOverride: true,
+            };
+        }
 
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
@@ -1010,12 +1286,50 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
         });
         let finalPrompt = promptResult.finalPrompt;
         const finalModeLabel = promptResult.finalModeLabel;
+        let nb3StudioRequest: Nb3StudioRequestPayload | undefined;
+        const hasTextEdit = textEditSpec.targetText.trim().length > 0;
 
         if (mode === 'inpaint') {
             if (retouchMode === 'mask') {
-                // Inpaint: Image + Green Mask (source-over)
-                ctx.drawImage(imgElement, 0, 0, originalDims.w, originalDims.h);
-                drawStrokesToCanvas(ctx, maskPaths, { strokeStyle: '#00ff00' });
+                const binaryMaskUrl =
+                    useNb3Native && hasActiveMaskShapes(maskPaths)
+                        ? exportBinaryMaskDataUrl(originalDims.w, originalDims.h, maskPaths)
+                        : null;
+
+                if (useNb3Native && binaryMaskUrl) {
+                    ctx.drawImage(imgElement, 0, 0, originalDims.w, originalDims.h);
+                    const cleanBaseUrl = canvas.toDataURL('image/png');
+                    const baseInstruction =
+                        prompt.trim() ||
+                        'Edit only the white masked region seamlessly while preserving all black regions identically.';
+                    finalPrompt = buildLocalizedTextEditPrompt(baseInstruction, hasTextEdit ? textEditSpec : null);
+                    nb3StudioRequest = {
+                        task: 'hard_mask_edit',
+                        baseImageInput: cleanBaseUrl,
+                        maskImageInput: binaryMaskUrl,
+                        ...(hasTextEdit ? { textEdit: textEditSpec } : {}),
+                    };
+                    return {
+                        finalPrompt,
+                        base64: cleanBaseUrl,
+                        finalModeLabel,
+                        nb3StudioRequest,
+                    };
+                }
+
+                if (useNb3Native && !binaryMaskUrl) {
+                    // Whole-image NB3 edit when no active white mask pixels remain (never send green-mask text without green mask)
+                    ctx.drawImage(imgElement, 0, 0, originalDims.w, originalDims.h);
+                    finalPrompt = buildLocalizedTextEditPrompt(prompt.trim(), hasTextEdit ? textEditSpec : null);
+                } else {
+                    // Legacy #00ff00 green composite (supports brush, rect, and eraser subtraction)
+                    renderMaskShapesToCompositeCanvas(ctx, imgElement, originalDims.w, originalDims.h, maskPaths, {
+                        maskColor: '#00ff00',
+                    });
+                    if (hasTextEdit) {
+                        finalPrompt = buildLocalizedTextEditPrompt(finalPrompt, textEditSpec);
+                    }
+                }
             } else {
                 // Doodle Mode: Image + Doodle + Text (Source Over) -> Img2Img/Inpaint with doodle baked in
                 // We draw the original image, then doodles on top.
@@ -1066,7 +1380,33 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                 ctx.restore();
             }
         } else {
-            // Outpaint Logic (Pre-fill canvas with bright green mask color)
+            // Outpaint Logic
+            const outpaintAnalysis = analyzeOutpaintGeometry({ frameDims, originalDims, imgTransform });
+            if (useNb3Native && !outpaintAnalysis.coversCanvas) {
+                const pair = exportOutpaintHardMaskPair({
+                    img: imgElement,
+                    frameDims,
+                    originalDims,
+                    imgTransform,
+                });
+                if (pair) {
+                    const outpaintBasePrompt =
+                        prompt.trim() ||
+                        'Seamlessly outpaint the white masked margins around the preserved image, matching lighting, perspective, and textures.';
+                    return {
+                        finalPrompt: outpaintBasePrompt,
+                        base64: pair.baseImageInput,
+                        finalModeLabel,
+                        nb3StudioRequest: {
+                            task: 'hard_mask_edit',
+                            baseImageInput: pair.baseImageInput,
+                            maskImageInput: pair.maskImageInput,
+                        },
+                    };
+                }
+            }
+
+            // Legacy green mask fallback
             ctx.fillStyle = '#00ff00';
             ctx.fillRect(0, 0, frameDims.w, frameDims.h);
 
@@ -1085,6 +1425,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
             finalPrompt,
             base64,
             finalModeLabel,
+            ...(nb3StudioRequest ? { nb3StudioRequest } : {}),
         };
     };
 
@@ -1092,7 +1433,24 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
         const submission = buildEditorSubmissionPayload();
         if (!submission) return;
 
-        const sourceImageInput = mode === 'revolve' ? initialImageUrl || undefined : undefined;
+        const sourceImageInput = mode === 'revolve' ? activeSourceUrl || undefined : undefined;
+        const effectiveRatio = submission.hasRatioOverride ? submission.targetRatioOverride : ratio;
+
+        if (submission.nb3StudioRequest !== undefined) {
+            onGenerate(
+                submission.finalPrompt,
+                submission.base64,
+                batchSize,
+                size,
+                submission.finalModeLabel,
+                objectImages,
+                characterImages,
+                effectiveRatio,
+                sourceImageInput,
+                submission.nb3StudioRequest,
+            );
+            return;
+        }
 
         onGenerate(
             submission.finalPrompt,
@@ -1102,7 +1460,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
             submission.finalModeLabel,
             objectImages,
             characterImages,
-            ratio,
+            effectiveRatio,
             sourceImageInput,
         );
     };
@@ -1110,10 +1468,10 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
     const handleQueueBatchClick = () => {
         if (!onQueueBatch || queueBatchDisabledReason) return;
 
-        const submission = buildEditorSubmissionPayload();
+        const submission = buildEditorSubmissionPayload({ forceLegacyComposite: true });
         if (!submission) return;
 
-        const sourceImageInput = mode === 'revolve' ? initialImageUrl || undefined : undefined;
+        const sourceImageInput = mode === 'revolve' ? activeSourceUrl || undefined : undefined;
 
         onQueueBatch(
             submission.finalPrompt,
@@ -1171,8 +1529,15 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                 {t('editorErrorReturn')}
                             </button>
                             <button
-                                onClick={handleGenerateClick}
-                                className="flex-1 py-3 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-sm transition-colors shadow-lg shadow-red-900/20"
+                                onClick={() => {
+                                    if (mode === 'layers') {
+                                        handleRunLayerStudioTask(lastLayerStudioTaskRef.current);
+                                        return;
+                                    }
+                                    handleGenerateClick();
+                                }}
+                                disabled={mode === 'layers' && !isNb3Model}
+                                className="flex-1 py-3 px-4 rounded-xl bg-red-600 hover:bg-red-500 text-white font-bold text-sm transition-colors shadow-lg shadow-red-900/20 disabled:opacity-50"
                             >
                                 {t('editorErrorRetry')}
                             </button>
@@ -1268,7 +1633,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     <div className="relative z-10 flex justify-between items-start">
                         {/* Top Actions */}
                         <div className="nbu-toolbar-shell pointer-events-auto flex gap-2 p-1.5 transition-colors">
-                            <div className="nbu-toolbar-segment grid grid-cols-3 gap-1 p-1">
+                            <div className="nbu-toolbar-segment grid grid-cols-4 gap-1 p-1">
                                 <button
                                     onClick={() => handleSwitchMode('inpaint')}
                                     className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition-all ${mode === 'inpaint' ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-700 dark:text-white' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'}`}
@@ -1329,6 +1694,39 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                         />
                                     </svg>
                                     <span>{t('modeRevolve')}</span>
+                                </button>
+                                <button
+                                    data-testid="editor-mode-layers"
+                                    onClick={() => handleSwitchMode('layers')}
+                                    className={`flex items-center justify-center gap-2 rounded-lg px-3 py-2 text-xs font-bold transition-all ${mode === 'layers' ? 'bg-white text-gray-900 shadow-sm dark:bg-gray-700 dark:text-white' : 'text-gray-500 hover:text-gray-700 dark:text-gray-400 dark:hover:text-gray-200'}`}
+                                >
+                                    <svg
+                                        xmlns="http://www.w3.org/2000/svg"
+                                        className="h-4 w-4"
+                                        fill="none"
+                                        viewBox="0 0 24 24"
+                                        stroke="currentColor"
+                                    >
+                                        <path
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            strokeWidth={2}
+                                            d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"
+                                        />
+                                        <path
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            strokeWidth={2}
+                                            d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"
+                                        />
+                                        <path
+                                            strokeLinecap="round"
+                                            strokeLinejoin="round"
+                                            strokeWidth={2}
+                                            d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"
+                                        />
+                                    </svg>
+                                    <span>{t('modeLayers')}</span>
                                 </button>
                             </div>
 
@@ -1531,7 +1929,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                         {t('btnReset')}
                                     </button>
                                 </>
-                            ) : (
+                            ) : mode === 'layers' ? null : (
                                 <>
                                     <button
                                         data-testid="editor-fit-view"
@@ -1647,6 +2045,44 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                     >
                                         {t('btnReset')}
                                     </button>
+                                    {mode === 'outpaint' && isNb3Model ? (
+                                        <>
+                                            <div className="w-px bg-gray-300 dark:bg-gray-700 mx-1"></div>
+                                            <button
+                                                type="button"
+                                                data-testid="editor-nb3-upscale-toggle"
+                                                aria-pressed={isDirectUpscaleEnabled}
+                                                disabled={isGenerating}
+                                                onClick={() => setIsDirectUpscaleEnabled((prev) => !prev)}
+                                                title={t('nb3UpscaleHint')}
+                                                className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors disabled:opacity-50 ${
+                                                    isDirectUpscaleEnabled
+                                                        ? 'bg-amber-500 text-black shadow-sm'
+                                                        : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
+                                                }`}
+                                            >
+                                                {t('nb3UpscaleToggle')}
+                                            </button>
+                                            {is8KUpscaleBlocked ? (
+                                                <span
+                                                    data-testid="editor-nb3-upscale-8k-warning"
+                                                    className="inline-flex items-center rounded-md border border-red-400/50 bg-red-500/15 px-2 py-1 text-[10px] font-bold text-red-600 dark:text-red-300"
+                                                >
+                                                    {t('nb3Upscale8kLocked')}
+                                                </span>
+                                            ) : null}
+                                        </>
+                                    ) : mode === 'outpaint' ? (
+                                        <>
+                                            <div className="w-px bg-gray-300 dark:bg-gray-700 mx-1"></div>
+                                            <span
+                                                data-testid="editor-nb3-upscale-model-notice"
+                                                className="inline-flex items-center rounded-md border border-amber-500/30 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-800 dark:bg-amber-950/30 dark:text-amber-200"
+                                            >
+                                                {t('nb3RequiresModelNotice')}
+                                            </span>
+                                        </>
+                                    ) : null}
                                 </>
                             )}
                         </div>
@@ -1697,15 +2133,91 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
 
                                 {/* Mask Pen - Marker Icon */}
                                 <button
+                                    data-testid="editor-tool-brush"
                                     onClick={() => handleSwitchRetouchMode('mask')}
                                     disabled={isGenerating}
-                                    className={`p-3 rounded-lg transition-colors disabled:opacity-50 ${retouchMode === 'mask' && activeTool !== 'pan' ? 'bg-amber-500 text-black shadow-md' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                                    className={`p-3 rounded-lg transition-colors disabled:opacity-50 ${retouchMode === 'mask' && activeTool === 'brush' ? 'bg-amber-500 text-black shadow-md' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
                                     title={t('toolMask')}
                                 >
                                     <svg className="h-6 w-6" fill="currentColor" viewBox="0 0 24 24">
                                         <path d="M13.2 3.5l5.3 5.3c.2.2.2.5 0 .7l-8.5 8.5H7v-3L15.5 6.5l-2.3-2.3L4.7 12.7v3.6h-2v-4.3L12.5 2.2c.2-.2.5-.2.7 0zM4 20h16v2H4z" />
                                     </svg>
                                 </button>
+
+                                {retouchMode === 'mask' && (
+                                    <>
+                                        <button
+                                            data-testid="editor-tool-rect"
+                                            onClick={() => setActiveTool('rect')}
+                                            disabled={isGenerating}
+                                            className={`p-3 rounded-lg transition-colors disabled:opacity-50 ${activeTool === 'rect' ? 'bg-amber-500 text-black shadow-md' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                                            title={t('toolRectSelect')}
+                                            aria-label={t('toolRectSelect')}
+                                        >
+                                            <svg
+                                                className="h-6 w-6"
+                                                fill="none"
+                                                viewBox="0 0 24 24"
+                                                stroke="currentColor"
+                                                strokeWidth={2}
+                                            >
+                                                <rect
+                                                    x="4"
+                                                    y="5"
+                                                    width="16"
+                                                    height="14"
+                                                    rx="1.5"
+                                                    strokeDasharray="3 2"
+                                                />
+                                            </svg>
+                                        </button>
+                                        <button
+                                            data-testid="editor-tool-eraser"
+                                            onClick={() => setActiveTool('eraser')}
+                                            disabled={isGenerating}
+                                            className={`p-3 rounded-lg transition-colors disabled:opacity-50 ${activeTool === 'eraser' ? 'bg-amber-500 text-black shadow-md' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                                            title={t('toolMaskEraser')}
+                                            aria-label={t('toolMaskEraser')}
+                                        >
+                                            <svg
+                                                className="h-6 w-6"
+                                                fill="none"
+                                                viewBox="0 0 24 24"
+                                                stroke="currentColor"
+                                                strokeWidth={2}
+                                                strokeLinecap="round"
+                                                strokeLinejoin="round"
+                                            >
+                                                <path d="m7 21-4.3-4.3c-1-1-1-2.5 0-3.4l9.6-9.6c1-1 2.5-1 3.4 0l5.6 5.6c1 1 1 2.5 0 3.4L13 21" />
+                                                <path d="M22 21H7" />
+                                                <path d="m5 11 9 9" />
+                                            </svg>
+                                        </button>
+                                        <button
+                                            data-testid="editor-tool-text-retouch"
+                                            onClick={() => setShowTextRetouchInspector((prev) => !prev)}
+                                            disabled={isGenerating}
+                                            aria-pressed={showTextRetouchInspector}
+                                            className={`p-3 rounded-lg transition-colors disabled:opacity-50 ${showTextRetouchInspector ? 'bg-amber-500 text-black shadow-md' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                                            title={t('toolTextRetouch')}
+                                            aria-label={t('toolTextRetouch')}
+                                        >
+                                            <svg
+                                                className="h-6 w-6"
+                                                fill="none"
+                                                viewBox="0 0 24 24"
+                                                stroke="currentColor"
+                                                strokeWidth={2}
+                                                strokeLinecap="round"
+                                                strokeLinejoin="round"
+                                            >
+                                                <path d="M4 7V4h16v3" />
+                                                <path d="M9 20h6" />
+                                                <path d="M12 4v16" />
+                                            </svg>
+                                        </button>
+                                    </>
+                                )}
 
                                 {/* Doodle Pen - Pencil Icon (Explicitly set to ensure it's different) */}
                                 <button
@@ -1724,6 +2236,21 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                         />
                                     </svg>
                                 </button>
+                            </div>
+                        )}
+
+                        {mode === 'inpaint' && retouchMode === 'mask' && showTextRetouchInspector && (
+                            <div
+                                className="fixed left-20 md:left-24"
+                                style={{ top: leftDockTopOffset ?? 120 }}
+                            >
+                                <EditorTextRetouchInspector
+                                    spec={textEditSpec}
+                                    onChange={setTextEditSpec}
+                                    onClose={() => setShowTextRetouchInspector(false)}
+                                    disabled={isGenerating}
+                                    t={t}
+                                />
                             </div>
                         )}
 
@@ -1780,8 +2307,23 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                             </div>
                         )}
 
-                        {/* Right Tools (Sliders / Colors) */}
+                        {/* Right Tools (Sliders / Colors / Layers Studio) */}
                         <div className="absolute right-0 top-1/2 -translate-y-1/2 flex flex-col gap-6 pointer-events-auto">
+                            {mode === 'layers' && (
+                                <EditorLayerStudioPanel
+                                    layers={layers}
+                                    selectedLayerId={selectedLayerId}
+                                    onSelectLayer={setSelectedLayerId}
+                                    onToggleLayerVisibility={handleToggleLayerVisibility}
+                                    onEditLayerInRetouch={handleEditLayerInRetouch}
+                                    showCheckerboard={showLayerCheckerboard}
+                                    onToggleCheckerboard={() => setShowLayerCheckerboard((prev) => !prev)}
+                                    onRunStudioTask={handleRunLayerStudioTask}
+                                    isNb3Model={isNb3Model}
+                                    isGenerating={isGenerating}
+                                    t={t}
+                                />
+                            )}
                             {/* Controls specific to Mask or Doodle */}
                             {mode === 'inpaint' && (
                                 <div className="nbu-toolbar-shell flex flex-col items-center gap-2 px-2 py-3 transition-colors">
@@ -2033,69 +2575,77 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                             )}
 
                             {/* Zoom Slider */}
-                            <div className="nbu-toolbar-shell flex flex-col items-center gap-2 rounded-full px-1.5 py-3 transition-colors">
-                                <div className="text-gray-500 dark:text-gray-400 mb-1">
-                                    <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                        <path
-                                            strokeLinecap="round"
-                                            strokeLinejoin="round"
-                                            strokeWidth={2}
-                                            d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+                            {mode !== 'layers' && (
+                                <div className="nbu-toolbar-shell flex flex-col items-center gap-2 rounded-full px-1.5 py-3 transition-colors">
+                                    <div className="text-gray-500 dark:text-gray-400 mb-1">
+                                        <svg className="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                            <path
+                                                strokeLinecap="round"
+                                                strokeLinejoin="round"
+                                                strokeWidth={2}
+                                                d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+                                            />
+                                        </svg>
+                                    </div>
+                                    <div className="h-32 w-2 relative flex justify-center">
+                                        <input
+                                            type="range"
+                                            min="0.1"
+                                            max="5"
+                                            step="0.05"
+                                            value={mode === 'outpaint' ? imgTransform.scale : viewport.zoom}
+                                            onChange={(e) => {
+                                                const v = Number(e.target.value);
+                                                if (mode === 'outpaint') setImgTransform((p) => ({ ...p, scale: v }));
+                                                else setViewport((p) => ({ ...p, zoom: v }));
+                                            }}
+                                            disabled={isGenerating}
+                                            className="absolute top-0 left-1/2 -translate-x-1/2 h-full w-32 -rotate-90 origin-center bg-transparent appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:bg-blue-500 [&::-webkit-slider-thumb]:rounded-full disabled:opacity-50"
+                                            style={{ width: '128px' }}
+                                            title={t('toolZoom')}
                                         />
-                                    </svg>
+                                    </div>
                                 </div>
-                                <div className="h-32 w-2 relative flex justify-center">
-                                    <input
-                                        type="range"
-                                        min="0.1"
-                                        max="5"
-                                        step="0.05"
-                                        value={mode === 'outpaint' ? imgTransform.scale : viewport.zoom}
-                                        onChange={(e) => {
-                                            const v = Number(e.target.value);
-                                            if (mode === 'outpaint') setImgTransform((p) => ({ ...p, scale: v }));
-                                            else setViewport((p) => ({ ...p, zoom: v }));
-                                        }}
-                                        disabled={isGenerating}
-                                        className="absolute top-0 left-1/2 -translate-x-1/2 h-full w-32 -rotate-90 origin-center bg-transparent appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-4 [&::-webkit-slider-thumb]:h-4 [&::-webkit-slider-thumb]:bg-blue-500 [&::-webkit-slider-thumb]:rounded-full disabled:opacity-50"
-                                        style={{ width: '128px' }}
-                                        title={t('toolZoom')}
-                                    />
-                                </div>
-                            </div>
+                            )}
                         </div>
                     </div>
-                    <div className="pointer-events-auto mx-auto flex w-full max-w-[720px] items-center gap-3 px-4 pb-4">
-                        <Button
-                            data-testid="editor-generate"
-                            onClick={handleGenerateClick}
-                            disabled={isGenerating}
-                            className={`
-                                flex-1 min-w-0
-                                shadow-[0_0_40px_rgba(245,158,11,0.6)] border border-yellow-200/60 
-                                bg-gradient-to-r from-amber-600 via-yellow-500 to-orange-600 
-                                bg-[length:200%_auto] px-5 py-3.5 rounded-full text-sm font-black tracking-[0.18em] sm:text-base sm:tracking-widest
-                                relative group overflow-hidden transition-all duration-300 animate-gradient-xy hover:scale-105
-                            `}
-                        >
-                            <span className="inline-flex items-center justify-center gap-1.5 text-center leading-tight drop-shadow-md">
-                                <span>{t('btnRender')}</span>
-                                <SparklesIcon className="h-4 w-4 shrink-0" />
-                            </span>
-                        </Button>
-                        {onQueueBatch ? (
+                    {mode !== 'layers' && (
+                        <div className="pointer-events-auto mx-auto flex w-full max-w-[720px] items-center gap-3 px-4 pb-4">
                             <Button
-                                data-testid="editor-queue-batch"
-                                variant="secondary"
-                                onClick={handleQueueBatchClick}
-                                disabled={isGenerating || Boolean(queueBatchDisabledReason)}
-                                title={queueBatchDisabledReason || undefined}
-                                className="flex-1 min-w-0 rounded-full border border-gray-300/70 px-5 py-3.5 text-sm font-extrabold tracking-[0.12em] text-gray-800 shadow-[0_12px_30px_rgba(15,23,42,0.08)] transition-all duration-300 hover:-translate-y-0.5 dark:border-gray-600/70 dark:text-gray-100 sm:text-base"
+                                data-testid="editor-generate"
+                                onClick={handleGenerateClick}
+                                disabled={isGenerating || is8KUpscaleBlocked}
+                                className={`
+                                    flex-1 min-w-0
+                                    shadow-[0_0_40px_rgba(245,158,11,0.6)] border border-yellow-200/60 
+                                    bg-gradient-to-r from-amber-600 via-yellow-500 to-orange-600 
+                                    bg-[length:200%_auto] px-5 py-3.5 rounded-full text-sm font-black tracking-[0.18em] sm:text-base sm:tracking-widest
+                                    relative group overflow-hidden transition-all duration-300 animate-gradient-xy hover:scale-105
+                                `}
                             >
-                                <span className="text-center leading-tight">{t('composerQueueBatchJob')}</span>
+                                <span className="inline-flex items-center justify-center gap-1.5 text-center leading-tight drop-shadow-md">
+                                    <span>
+                                        {mode === 'outpaint' && isNb3Model && isDirectUpscaleEnabled
+                                            ? t('nb3UpscaleAction')
+                                            : t('btnRender')}
+                                    </span>
+                                    <SparklesIcon className="h-4 w-4 shrink-0" />
+                                </span>
                             </Button>
-                        ) : null}
-                    </div>
+                            {onQueueBatch && !(mode === 'outpaint' && isNb3Model && isDirectUpscaleEnabled) ? (
+                                <Button
+                                    data-testid="editor-queue-batch"
+                                    variant="secondary"
+                                    onClick={handleQueueBatchClick}
+                                    disabled={isGenerating || Boolean(queueBatchDisabledReason)}
+                                    title={queueBatchDisabledReason || undefined}
+                                    className="flex-1 min-w-0 rounded-full border border-gray-300/70 px-5 py-3.5 text-sm font-extrabold tracking-[0.12em] text-gray-800 shadow-[0_12px_30px_rgba(15,23,42,0.08)] transition-all duration-300 hover:-translate-y-0.5 dark:border-gray-600/70 dark:text-gray-100 sm:text-base"
+                                >
+                                    <span className="text-center leading-tight">{t('composerQueueBatchJob')}</span>
+                                </Button>
+                            ) : null}
+                        </div>
+                    )}
                 </div>
 
                 {/* EVENT SURFACE */}
@@ -2104,7 +2654,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     ref={eventSurfaceRef}
                     className={`absolute inset-0 z-10 touch-none w-full h-full 
                     ${interactionState === 'panning_viewport' || activeTool === 'pan' ? 'cursor-grab active:cursor-grabbing' : ''}
-                    ${mode === 'inpaint' && activeTool === 'brush' ? 'cursor-none' : ''}
+                    ${mode === 'inpaint' && (activeTool === 'brush' || activeTool === 'eraser') ? 'cursor-none' : ''}
                     ${mode === 'inpaint' && activeTool === 'pen' ? 'cursor-crosshair' : ''}
                     ${mode === 'inpaint' && activeTool === 'text' ? 'cursor-text' : ''}
                     ${mode === 'revolve' ? (interactionState === 'orbiting_revolve' || interactionState === 'panning_revolve' ? 'cursor-grabbing' : 'cursor-grab') : ''}
@@ -2113,6 +2663,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     onPointerDown={handlePointerDown}
                     onPointerMove={handlePointerMove}
                     onPointerUp={handlePointerUp}
+                    onPointerCancel={handlePointerCancel}
                     onPointerLeave={() => {
                         handlePointerUp();
                         setIsHovering(false);
@@ -2139,7 +2690,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                 className="relative shadow-2xl"
                                 style={{ width: originalDims.w, height: originalDims.h }}
                             >
-                                <img src={initialImageUrl || undefined} className="w-full h-full block" alt="Source" />
+                                <img src={activeSourceUrl || undefined} className="w-full h-full block" alt="Source" />
                                 <canvas
                                     ref={overlayCanvasRef}
                                     width={originalDims.w}
@@ -2147,6 +2698,34 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                     className={`absolute inset-0 w-full h-full mix-blend-normal ${retouchMode === 'mask' ? 'opacity-60' : 'opacity-100'}`}
                                 />
                                 <div className="absolute inset-0 border border-white/20 pointer-events-none transition-colors duration-500" />
+                            </div>
+                        ) : mode === 'layers' ? (
+                            <div
+                                data-testid="editor-layers-canvas"
+                                className={`relative overflow-hidden border border-gray-400 shadow-2xl transition-colors duration-500 dark:border-gray-700 ${
+                                    showLayerCheckerboard ? 'bg-checkerboard' : 'bg-white dark:bg-[#18181b]'
+                                }`}
+                                style={{ width: originalDims.w || 512, height: originalDims.h || 512 }}
+                            >
+                                {layers.length > 0 ? (
+                                    layers.map((layer) =>
+                                        layer.visible ? (
+                                            <img
+                                                key={layer.id}
+                                                data-testid={`editor-layer-canvas-img-${layer.id}`}
+                                                src={layer.imageUrl}
+                                                alt={layer.label}
+                                                className="absolute inset-0 h-full w-full object-contain"
+                                            />
+                                        ) : null,
+                                    )
+                                ) : (
+                                    <img
+                                        src={activeSourceUrl || undefined}
+                                        className="h-full w-full object-contain"
+                                        alt="Source"
+                                    />
+                                )}
                             </div>
                         ) : mode === 'revolve' ? (
                             <div
@@ -2187,7 +2766,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                     }}
                                 >
                                     <img
-                                        src={initialImageUrl || undefined}
+                                        src={activeSourceUrl || undefined}
                                         className="w-full h-full object-cover shadow-xl"
                                         alt="Source"
                                     />
@@ -2214,15 +2793,19 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     </div>
                 </div>
 
-                {/* BRUSH CURSOR */}
+                {/* BRUSH / ERASER CURSOR */}
                 {mode === 'inpaint' &&
-                    activeTool === 'brush' &&
+                    (activeTool === 'brush' || activeTool === 'eraser') &&
                     retouchMode === 'mask' &&
                     isHovering &&
                     cursorPos &&
                     !isGenerating && (
                         <div
-                            className="fixed pointer-events-none rounded-full border border-white/80 bg-red-500/40 backdrop-invert"
+                            className={`fixed pointer-events-none rounded-full border backdrop-invert ${
+                                activeTool === 'eraser'
+                                    ? 'border-white bg-black/30'
+                                    : 'border-white/80 bg-red-500/40'
+                            }`}
                             style={{
                                 zIndex: WORKSPACE_EDITOR_Z_INDEX.brushCursor,
                                 left: cursorPos.x,

@@ -20,6 +20,7 @@ import {
     ImageModel,
     ImageSize,
     ImageStyle,
+    Nb3StudioRequestPayload,
     OutputFormat,
     StageAsset,
     StageErrorState,
@@ -131,6 +132,7 @@ type UseWorkspaceEditorActionsArgs = {
         extraStyleImages?: string[],
         extraVideoInput?: string,
         extraVideoMimeType?: string,
+        nb3StudioRequest?: Nb3StudioRequestPayload,
     ) => Promise<void> | void;
     queueBatchJobFromEditor: (submission: {
         prompt: string;
@@ -526,6 +528,7 @@ export function useWorkspaceEditorActions({
             extraCharacterImages?: string[],
             targetRatio?: AspectRatio,
             sourceImageInput?: string,
+            nb3StudioRequest?: Nb3StudioRequestPayload,
         ) => {
             const sourceOverride = editorContextSnapshot
                 ? {
@@ -541,21 +544,43 @@ export function useWorkspaceEditorActions({
                 useExplicitSource: Boolean(sourceOverride),
             });
             returnToWorkspaceFromEditor();
-            performGeneration(
-                editPrompt,
-                targetRatio,
-                editSize,
-                'None',
-                imageModel,
-                imageBase64,
-                editBatchSize,
-                undefined,
-                mode,
-                extraObjectImages,
-                extraCharacterImages,
-                sourceOverride,
-                sourceImageInput,
-            );
+            if (nb3StudioRequest !== undefined) {
+                performGeneration(
+                    editPrompt,
+                    targetRatio,
+                    editSize,
+                    'None',
+                    imageModel,
+                    imageBase64,
+                    editBatchSize,
+                    undefined,
+                    mode,
+                    extraObjectImages,
+                    extraCharacterImages,
+                    sourceOverride,
+                    sourceImageInput,
+                    undefined,
+                    undefined,
+                    undefined,
+                    nb3StudioRequest,
+                );
+            } else {
+                performGeneration(
+                    editPrompt,
+                    targetRatio,
+                    editSize,
+                    'None',
+                    imageModel,
+                    imageBase64,
+                    editBatchSize,
+                    undefined,
+                    mode,
+                    extraObjectImages,
+                    extraCharacterImages,
+                    sourceOverride,
+                    sourceImageInput,
+                );
+            }
         },
         [
             editorContextSnapshot,

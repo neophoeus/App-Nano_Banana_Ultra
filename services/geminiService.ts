@@ -72,6 +72,7 @@ type ImageGenerateRequestBody = {
     executionMode: GenerateOptions['executionMode'];
     conversationContext: GenerateOptions['conversationContext'];
     optimizationMode?: OptimizationMode;
+    nb3StudioRequest?: GenerateOptions['nb3StudioRequest'];
 };
 
 function isAbortLikeError(error: unknown): boolean {
@@ -219,6 +220,7 @@ const buildImageGenerateRequestBody = (options: GenerateOptions, finalPrompt: st
         executionMode: options.executionMode,
         conversationContext: options.conversationContext,
         optimizationMode: normalizeOptimizationMode(options.optimizationMode),
+        ...(options.nb3StudioRequest ? { nb3StudioRequest: options.nb3StudioRequest } : {}),
     };
 };
 
@@ -771,6 +773,9 @@ const delayWithAbort = async (delayMs: number, abortSignal?: AbortSignal): Promi
 };
 
 const shouldUseLiveProgressStream = (options: GenerateOptions, batchSize: number): boolean => {
+    if (options.nb3StudioRequest) {
+        return false;
+    }
     const effectiveThinking = resolveEffectiveGenerationThinking({
         model: options.model,
         thinkingLevel: options.thinkingLevel,
@@ -788,6 +793,9 @@ const shouldUseLiveProgressStream = (options: GenerateOptions, batchSize: number
 };
 
 const shouldUseLiveProgressFanOut = (options: GenerateOptions, batchSize: number): boolean => {
+    if (options.nb3StudioRequest) {
+        return false;
+    }
     const effectiveThinking = resolveEffectiveGenerationThinking({
         model: options.model,
         thinkingLevel: options.thinkingLevel,
@@ -1001,7 +1009,8 @@ const generateSingleImageStream = async (
     eventContext?: GenerationLiveProgressEventContext,
     correlationId?: string,
 ): Promise<StreamGenerationResponse> => {
-    const finalPrompt = buildStyleAwareImagePrompt(options);
+    const finalPrompt =
+        options.nb3StudioRequest?.task === 'upscale' ? '' : buildStyleAwareImagePrompt(options);
     const requestBody = buildImageGenerateRequestBody(options, finalPrompt);
     const resolvedCorrelationId = correlationId || createDebugTerminalCorrelationId('stream');
     const streamStartTime = Date.now();
@@ -1761,7 +1770,8 @@ const generateSingleImage = async (
     abortSignal?: AbortSignal,
     correlationId?: string,
 ): Promise<GenerateResponse> => {
-    const finalPrompt = buildStyleAwareImagePrompt(options);
+    const finalPrompt =
+        options.nb3StudioRequest?.task === 'upscale' ? '' : buildStyleAwareImagePrompt(options);
     const requestBody = buildImageGenerateRequestBody(options, finalPrompt);
 
     try {

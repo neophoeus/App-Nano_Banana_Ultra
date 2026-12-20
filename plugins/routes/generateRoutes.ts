@@ -1,6 +1,7 @@
 import { GoogleGenAI } from '@google/genai/node';
 import type {
     ConversationRequestContext,
+    Nb3StudioRequestPayload,
     OptimizationMode,
     ResultPart,
     ResultTextPart,
@@ -54,6 +55,7 @@ import {
     type ImageDimensions,
 } from '../utils/imageDimensions';
 import { buildGenerateParts, normalizeReferenceImages, resolveInlineImageInput } from '../utils/imageReferences';
+import { executeNb3StudioInteraction, validateNb3StudioRequest } from '../utils/nb3Interactions';
 import { PROMPT_TOOL_PRIMARY_MODEL, identifyBlockKeywords } from '../utils/promptHelpers';
 import { buildImageRequestConfig, validateCapabilityRequest } from '../utils/requestConfig';
 
@@ -78,6 +80,7 @@ type ImageGenerateBody = {
     executionMode?: 'single-turn' | 'interactive-batch-variants' | 'chat-continuation' | 'queued-batch-job';
     conversationContext?: ConversationRequestContext | null;
     optimizationMode?: OptimizationMode;
+    nb3StudioRequest?: Nb3StudioRequestPayload;
 };
 
 type GeneratedResponsePayload = {
@@ -1309,6 +1312,107 @@ export function registerGenerateRoutes(server: any, { getAIClient, resolvedDir }
             }
 
             const ai = getAIClient(buildGenerationClientOptions(validated.model, body, validated.videoInput));
+            if (body.nb3StudioRequest) {
+                const studioValidationError = validateNb3StudioRequest(validated.model, body, resolvedDir);
+                if (studioValidationError) {
+                    sendJson(
+                        res,
+                        studioValidationError.status,
+                        { error: studioValidationError.error },
+                        {
+                            requestContext,
+                            summary: studioValidationError.error,
+                            details: { source: 'generation', model: validated.model, task: body.nb3StudioRequest.task },
+                        },
+                    );
+                    return;
+                }
+
+                const studioResult = await executeNb3StudioInteraction({
+                    ai,
+                    body,
+                    resolvedDir,
+                    abortSignal: requestAbortState.signal,
+                });
+                if (requestAbortState.isDisconnected()) {
+                    return;
+                }
+
+                const studioPrepared: PreparedGenerateRequest = {
+                    model: validated.model,
+                    requestConfig: {},
+                    resolvedResponseModalities: studioResult.resolvedResponseModalities,
+                    groundingMode: 'off',
+                    effectiveThinkingLevel: studioResult.effectiveThinkingLevel,
+                    shouldIncludeThoughts: studioResult.shouldIncludeThoughts,
+                    parts: [],
+                    conversationHistory: [],
+                    useOfficialConversation: false,
+                    optimizationMode: normalizeOptimizationMode(body.optimizationMode),
+                };
+
+                if (studioResult.extracted.imageUrl) {
+                    const emptyGrounding = extractGroundingDetails({});
+                    const payload = buildGeneratedResponsePayload(
+                        validated.model,
+                        body,
+                        studioPrepared,
+                        studioResult.extracted,
+                        emptyGrounding,
+                        undefined,
+                        studioResult.rawResponseForUsage,
+                    );
+                    if (!requestAbortState.isWritable()) {
+                        return;
+                    }
+                    sendJson(res, 200, payload, {
+                        requestContext,
+                        summary: `NB3 Studio ${studioResult.task} response`,
+                        details: {
+                            source: 'generation',
+                            model: validated.model,
+                            task: studioResult.task,
+                            hasImage: Boolean(payload.imageUrl),
+                            resultPartCount: payload.resultParts?.length ?? 0,
+                            tokenUsage: payload.metadata?.tokenUsage,
+                        },
+                    });
+                    return;
+                }
+
+                const failureResponse = await buildFailureResponse(
+                    resolveSafetyAnalyzerClient(getAIClient, ai, body.optimizationMode),
+                    '/api/images/generate',
+                    String(body.prompt || ''),
+                    validated.model,
+                    studioPrepared,
+                    studioResult.extracted,
+                    requestContext,
+                );
+                if (!requestAbortState.isWritable()) {
+                    return;
+                }
+                sendJson(
+                    res,
+                    failureResponse.status,
+                    {
+                        error: failureResponse.error,
+                        failure: failureResponse.failure,
+                    },
+                    {
+                        requestContext,
+                        summary: failureResponse.error,
+                        details: {
+                            source: 'generation',
+                            model: validated.model,
+                            task: studioResult.task,
+                            failureCode: failureResponse.failure.code,
+                        },
+                    },
+                );
+                return;
+            }
+
             const prepared = buildPreparedGenerateRequest(validated.model, body, resolvedDir);
             const response = await executeBlockingGenerateRequest(ai, prepared, requestAbortState.signal);
 
@@ -1473,6 +1577,22 @@ export function registerGenerateRoutes(server: any, { getAIClient, resolvedDir }
                 return;
             }
 
+            if (body.nb3StudioRequest) {
+                sendJson(
+                    res,
+                    400,
+                    {
+                        error: 'Nano Banana 3 Studio tasks must use /api/images/generate instead of /api/images/generate-stream.',
+                    },
+                    {
+                        requestContext,
+                        summary: 'NB3 Studio tasks unsupported on stream route',
+                        details: { source: 'generation', model: validated.model },
+                    },
+                );
+                return;
+            }
+
             const effectiveThinking = resolveEffectiveGenerationThinking({
                 model: validated.model,
                 thinkingLevel: body.thinkingLevel,
@@ -1502,6 +1622,7 @@ export function registerGenerateRoutes(server: any, { getAIClient, resolvedDir }
             }
 
             const ai = getAIClient(buildGenerationClientOptions(validated.model, body, validated.videoInput));
+
             const prepared = buildPreparedGenerateRequest(validated.model, body, resolvedDir);
             const stream = await executeStreamingGenerateRequest(ai, prepared, requestAbortState.signal);
 

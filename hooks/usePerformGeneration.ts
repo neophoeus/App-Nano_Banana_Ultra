@@ -13,6 +13,7 @@ import {
     ImageSize,
     ImageStyle,
     ImageModel,
+    Nb3StudioRequestPayload,
     OptimizationMode,
     GeneratedImage as GeneratedImageType,
     OutputFormat,
@@ -296,13 +297,14 @@ export function usePerformGeneration(options: UsePerformGenerationProps) {
             extraStyleImages?: string[],
             extraVideoInput?: string,
             extraVideoMimeType?: string,
+            nb3StudioRequest?: Nb3StudioRequestPayload,
         ) => {
             const isStyleTransfer =
                 (objectImages.length > 0 || characterImages.length > 0 || (styleImages && styleImages.length > 0)) &&
                 targetStyle !== 'None' &&
                 !editingInput;
 
-            if (!targetPrompt.trim() && !editingInput && !isStyleTransfer) {
+            if (!targetPrompt.trim() && !editingInput && !isStyleTransfer && nb3StudioRequest?.task !== 'upscale') {
                 showNotification(t('errorNoPrompt'), 'error');
                 return;
             }
@@ -756,6 +758,7 @@ export function usePerformGeneration(options: UsePerformGenerationProps) {
                             conversationContext,
                             liveProgressBatchSessionId: roundBatchSessionId,
                             optimizationMode,
+                            ...(nb3StudioRequest ? { nb3StudioRequest } : {}),
                         },
                         currentBatchSize,
                         handleImageReceived,

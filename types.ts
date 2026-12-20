@@ -13,7 +13,37 @@ export type AspectRatio =
     | '4:1'
     | '1:8'
     | '8:1';
-export type EditorMode = 'inpaint' | 'outpaint' | 'revolve';
+export type EditorMode = 'inpaint' | 'outpaint' | 'revolve' | 'layers';
+
+export type Nb3StudioTask =
+    | 'hard_mask_edit'
+    | 'upscale'
+    | 'layer_decomposition'
+    | 'transparent_cutout'
+    | 'svg_layering';
+
+export interface Nb3TextEditSpec {
+    targetText: string;
+    originalText?: string;
+    fontFamily?: string;
+    brandHex?: string;
+    preserveSceneStyle?: boolean;
+}
+
+export interface Nb3StudioRequestPayload {
+    task: Nb3StudioTask;
+    baseImageInput?: string;
+    maskImageInput?: string;
+    textEdit?: Nb3TextEditSpec | null;
+}
+
+export interface EditorLayerItem {
+    id: string;
+    label: string;
+    imageUrl: string;
+    mimeType: string;
+    visible: boolean;
+}
 export type ImageSize = '512' | '512px' | '1K' | '2K' | '4K' | '8K';
 
 export type PartMediaResolutionLevelValue =
@@ -681,4 +711,5 @@ export interface GenerateOptions {
     conversationContext?: ConversationRequestContext | null;
     liveProgressBatchSessionId?: string;
     optimizationMode?: OptimizationMode;
+    nb3StudioRequest?: Nb3StudioRequestPayload;
 }

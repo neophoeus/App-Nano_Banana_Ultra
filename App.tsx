@@ -1,4 +1,5 @@
 import React, { lazy, Suspense, useMemo } from 'react';
+import type { EditorLayerItem, ResultImagePart } from './types';
 import ComposerSettingsPanel from './components/ComposerSettingsPanel';
 import { DebugTerminalToggleIcon } from './components/DebugTerminalPanel';
 import PanelLoadingFallback from './components/PanelLoadingFallback';
@@ -311,6 +312,41 @@ const App: React.FC = () => {
         onApplySettings: handleApplySettingsFromViewer,
         onCloseViewer: commitPendingViewerSelection,
     });
+
+    const editorInitialLayers = useMemo<EditorLayerItem[] | undefined>(() => {
+        const parts = currentViewedCompletedHistoryItem?.resultParts;
+        if (!parts || parts.length === 0) {
+            return undefined;
+        }
+        const matchesActiveSource =
+            (Boolean(currentViewedCompletedHistoryItem?.id) &&
+                editorContextSnapshot?.sourceHistoryId === currentViewedCompletedHistoryItem?.id) ||
+            editingImageSource === currentViewedCompletedHistoryItem?.url ||
+            editingImageSource === generatedImageUrls[selectedImageIndex];
+        if (!matchesActiveSource) {
+            return undefined;
+        }
+        const imageParts = parts.filter((part): part is ResultImagePart => part.kind === 'output-image');
+        if (imageParts.length === 0) {
+            return undefined;
+        }
+        return imageParts.map(
+            (part, idx): EditorLayerItem => ({
+                id: `layer-${part.sequence}-${idx}`,
+                label: t('nb3LayersLayerLabel').replace('{0}', String(idx + 1)),
+                imageUrl: part.imageUrl,
+                mimeType: part.mimeType,
+                visible: true,
+            }),
+        );
+    }, [
+        currentViewedCompletedHistoryItem,
+        editorContextSnapshot?.sourceHistoryId,
+        editingImageSource,
+        generatedImageUrls,
+        selectedImageIndex,
+        t,
+    ]);
 
     const historySurface = useMemo(
         () => (
@@ -631,6 +667,7 @@ const App: React.FC = () => {
                                         error={error?.summary || null}
                                         onErrorClear={() => setError(null)}
                                         imageModel={imageModel}
+                                        initialLayers={editorInitialLayers}
                                         leftDockTopOffset={
                                             surfaceSharedControlsBottom === null
                                                 ? null
