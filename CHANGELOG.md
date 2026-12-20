@@ -1,5 +1,27 @@
 # Changelog
 
+## v5.14.0 - 2026-12-20
+
+- Release title: Nano Banana Ultra 5.14.0 - Nano Banana 3 Full Flow/Gemini Studio Bundle: Smart Segmentation, Interactive Layers, Live SVG Editor, Neural Depth 3DGS, Asymmetric Outpaint & Streaming Continuity
+- Release summary:
+    - **Freeform Lasso, Smart Segmentation, Mask Controls, Magic Erase & Object Reposition (`plugins/utils/nb3Segmentation.ts`, `utils/nb3EditorStudio.ts`, `components/ImageEditor.tsx`, `plugins/routes/generateRoutes.ts`, `services/geminiService.ts`)**:
+        - Added Freeform Lasso (`lasso`), Smart Select click/query object segmentation (`POST /api/images/segment` using `gemini-helium` -> `gemini-3.5-flash-lite` fallback with quoted, control-char-sanitized queries and coordinate clamping), Invert Mask toggle, separable O(W*H) binary Mask Dilation (`0 / 3 / 6px`) previewed on overlay and applied to both hard masks and legacy composites, one-click Magic Erase, and cut-and-move/resize Object Reposition (`exportMovedSelectionHardMaskPair`).
+        - Added visible inline notices (`editor-studio-inline-notice`) and stale-request/unmount guards across segmentation and depth fetches.
+    - **Interactive Layer Studio Transform, Reorder, Flatten & AI Harmonize (`components/EditorLayerStudioPanel.tsx`, `components/ImageEditor.tsx`, `utils/nb3EditorStudio.ts`)**:
+        - Added direct canvas drag repositioning, opacity/scale/rotation sliders, Reset Transform, Z-index Up/Down reordering, pure-updater layer deletion, protocol-safe Flatten & Download PNG (`exportFlattenedLayersDataUrl`), and AI Harmonize Composite (`Layer Harmonize`) with in-flight double-click guards and decode failure feedback.
+    - **Local Sanitized Live SVG `<text>` / `<g>` Inspector (`utils/nb3SvgInspector.ts`, `components/EditorSvgInspectorPanel.tsx`)**:
+        - Added zero-latency, zero-token live editing of SVG `<text>` content/color/font size and `<g>`/vector fills with draft-buffered inputs to preserve partial typing, plus PNG rasterization export clamped to `4096px`.
+        - Hardened SVG sanitization: rejects `<!DOCTYPE` / `<!ENTITY`, strips `<style>` and SMIL `<animate*>`/`<set>` tags, validates `localName` for custom-prefix `x:href` attributes, strips CSS comments before checking `@import`/`expression()`, and enforces a strict URL allowlist (`#fragment` and base64 raster data URLs only).
+    - **NB3 Neural Depth / Normals 3DGS & Asymmetric Outpaint Handles (`utils/gaussianSplatting.ts`, `utils/nb3EditorStudio.ts`, `components/ImageEditor.tsx`, `plugins/routes/generateRoutes.ts`)**:
+        - Added `POST /api/images/nb3-perception` (`task: 'dense_perception'`, `depth` / `normals`) driving WebGL2 3DGS point clouds via optional `externalDepthMap` / `externalNormalMap` (with automatic reset on source image change), and upgraded NB3 Revolve generation to submit binary disocclusion hard masks (`Revolve Hard Mask`) while preserving `#00ff00` for non-NB3 models.
+        - Added 8-way asymmetric Outpaint edge/corner drag handles (`n`/`s`/`e`/`w`/`ne`/`nw`/`se`/`sw`) clamped to `[64, 8192]` with automatic closest-ratio sync that never locks out external preset changes.
+    - **Multi-Turn `previous_interaction_id`, Stay in Studio & `v1beta` SSE Streaming (`plugins/utils/nb3Interactions.ts`, `plugins/routes/generateRoutes.ts`, `utils/liveProgressCapabilities.ts`, `hooks/usePerformGeneration.ts`, `hooks/useWorkspaceEditorActions.ts`, `hooks/useWorkspaceOrchestrator.ts`, `App.tsx`, `services/geminiService.ts`)**:
+        - Added the opt-in "Stay in Studio" toggle (`default: false`) with `editorSessionTokenRef` race protection and `previous_interaction_id` forwarding on eligible tasks (`hard_mask_edit`, `layer_decomposition`, `transparent_cutout`) while auto-stripping on `upscale`, `svg_layering`, and `dense_perception`.
+        - Moved `previousInteractionId` HTTP `400` validation before early task returns, validated extracted upstream `interactionId` values, enabled NDJSON streaming on `/api/images/generate-stream` via `executeNb3StudioInteractionStream` (with `isNb3StudioStreamEligible` enforcement, SSE error propagation, early-exit reader cancellation, accurate mid-stream failure summaries, and delta/summary `resultParts` deduplication).
+    - **9-Language Localization & Automated Tests (`utils/translations/*.ts`, `tests/*`)**:
+        - Added all new studio translation keys across all 9 supported languages (`en`, `zh_TW`, `zh_CN`, `ja`, `ko`, `es`, `fr`, `de`, `ru`) with full parity including `nb3SmartSelectNoResults`.
+        - Added `tests/nb3SvgInspector.test.ts`, `tests/nb3Segmentation.test.ts`, and `tests/ImageEditor.nb3FullBundle.test.tsx`, and expanded `tests/nb3Interactions.test.ts` and `tests/nb3EditorStudio.test.ts`; verified by `npm.cmd run typecheck` (0 errors), 138 Vitest test files (1,286 tests passing), and `npm.cmd run build` (2.31s).
+
 ## v5.13.0 - 2026-12-20
 
 - Release title: Nano Banana Ultra 5.13.0 - Nano Banana 3 Editor Studio: Region Masking, Direct Upscale, Layer Studio & In-Image Text Retouch

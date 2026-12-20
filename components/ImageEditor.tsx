@@ -15,17 +15,23 @@ import { Language, getTranslation } from '../utils/translations';
 import { MODEL_CAPABILITIES } from '../constants';
 import { analyzeOutpaintGeometry, buildEditorPrompt } from '../utils/editorPromptBuilder';
 import {
+    applyAsymmetricOutpaintHandleDrag,
     buildLocalizedTextEditPrompt,
     canDirectUpscaleTo8K,
     exportBinaryMaskDataUrl,
+    exportFlattenedLayersDataUrl,
+    exportMovedSelectionHardMaskPair,
     exportOutpaintHardMaskPair,
+    exportRevolveHardMaskPair,
     hasActiveMaskShapes,
     normalizeSelectionRect,
     renderMaskShapesToCompositeCanvas,
     renderMaskShapesToOverlayCanvas,
     type MaskShape,
+    type OutpaintHandleDir,
     type SelectionRect,
 } from '../utils/nb3EditorStudio';
+import { generateNb3PerceptionMap, segmentEditorObjects } from '../services/geminiService';
 import {
     appendPointToLatestStroke,
     applyPanDelta,
@@ -132,6 +138,7 @@ interface ImageEditorProps {
     onErrorClear?: () => void;
     imageModel: ImageModel;
     initialLayers?: EditorLayerItem[];
+    initialNb3InteractionId?: string | null;
     leftDockTopOffset?: number | null;
 }
 
@@ -144,7 +151,10 @@ type InteractionType =
     | 'moving_image'
     | 'rotating_image'
     | 'orbiting_revolve'
-    | 'panning_revolve';
+    | 'panning_revolve'
+    | 'moving_selection'
+    | 'dragging_layer'
+    | 'resizing_outpaint_frame';
 
 interface DrawPath {
     points: { x: number; y: number }[];
@@ -207,14 +217,60 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
     onErrorClear,
     imageModel,
     initialLayers,
+    initialNb3InteractionId = null,
     leftDockTopOffset = null,
 }) => {
     const t = (key: string) => getTranslation(currentLanguage, key);
     const isNb3Model = imageModel === 'gemini-nano-banana-3';
     const [activeSourceUrl, setActiveSourceUrl] = useState<string>(initialImageUrl);
+    const activeSourceUrlRef = useRef<string>(initialImageUrl);
+    const prevActiveSourceUrlRef = useRef<string>(initialImageUrl);
+    const isMountedRef = useRef(true);
+    const isCompositingLayersRef = useRef(false);
+    const [isCompositingLayers, setIsCompositingLayers] = useState(false);
+    const [studioInlineNotice, setStudioInlineNotice] = useState<string | null>(null);
+    const isDraggingOutpaintRatioRef = useRef(false);
+    const [activeNb3InteractionId, setActiveNb3InteractionId] = useState<string | null>(initialNb3InteractionId);
+    const [stayInEditor, setStayInEditor] = useState(false);
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
+
+    useEffect(() => {
+        activeSourceUrlRef.current = activeSourceUrl;
+    }, [activeSourceUrl]);
+
     useEffect(() => {
         setActiveSourceUrl(initialImageUrl);
     }, [initialImageUrl]);
+
+    useEffect(() => {
+        setActiveNb3InteractionId(isNb3Model ? (initialNb3InteractionId ?? null) : null);
+    }, [initialNb3InteractionId, isNb3Model]);
+
+    const withNb3SessionFlags = useCallback(
+        (req: Nb3StudioRequestPayload): Nb3StudioRequestPayload => {
+            if (!stayInEditor) {
+                return req;
+            }
+            const allowsPreviousId =
+                req.task === 'hard_mask_edit' ||
+                req.task === 'layer_decomposition' ||
+                req.task === 'transparent_cutout';
+            return {
+                ...req,
+                keepEditorOpen: true,
+                ...(allowsPreviousId && activeNb3InteractionId
+                    ? { previousInteractionId: activeNb3InteractionId }
+                    : {}),
+            };
+        },
+        [activeNb3InteractionId, stayInEditor],
+    );
 
     // --- Core State ---
     const [retouchMode, setRetouchMode] = useState<RetouchMode>('mask'); // Default to Mask (original behavior)
@@ -268,18 +324,33 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
     const [viewport, setViewport] = useState<ViewportState>({ x: 0, y: 0, zoom: 0.5 });
 
     // --- Tools State ---
-    const [activeTool, setActiveTool] = useState<'pan' | 'brush' | 'rect' | 'eraser' | 'pen' | 'text'>('brush');
+    const [activeTool, setActiveTool] = useState<
+        'pan' | 'brush' | 'rect' | 'lasso' | 'smart-select' | 'move-selection' | 'eraser' | 'pen' | 'text'
+    >('brush');
 
     // Mask State
     const [brushSize, setBrushSize] = useState(40);
     const [maskHistory, setMaskHistory] = useState<WorkspaceHistoryState<MaskShape[]>>(() => createHistoryState([]));
+    const [invertMask, setInvertMask] = useState(false);
+    const [maskDilationPx, setMaskDilationPx] = useState<number>(0);
     const [draftRect, setDraftRect] = useState<SelectionRect | null>(null);
     const draftRectRef = useRef<SelectionRect | null>(null);
     const rectDragStartRef = useRef<{ x: number; y: number } | null>(null);
+    const [draftLassoPoints, setDraftLassoPoints] = useState<{ x: number; y: number }[] | null>(null);
+    const draftLassoPointsRef = useRef<{ x: number; y: number }[] | null>(null);
+    const [smartSelectQuery, setSmartSelectQuery] = useState('');
+    const [isSegmenting, setIsSegmenting] = useState(false);
+    const [selectionMoveOffset, setSelectionMoveOffset] = useState<{ dx: number; dy: number; scale: number }>({
+        dx: 0,
+        dy: 0,
+        scale: 1,
+    });
     const clearDraftRectState = useCallback(() => {
         rectDragStartRef.current = null;
         draftRectRef.current = null;
         setDraftRect(null);
+        draftLassoPointsRef.current = null;
+        setDraftLassoPoints(null);
     }, []);
     const lastLayerStudioTaskRef = useRef<'layer_decomposition' | 'transparent_cutout' | 'svg_layering'>(
         'layer_decomposition',
@@ -347,6 +418,21 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
 
     // --- Outpaint State ---
     const [imgTransform, setImgTransform] = useState({ x: 0, y: 0, scale: 1, rotation: 0 });
+    const [customFrameDims, setCustomFrameDims] = useState<{ w: number; h: number } | null>(null);
+    const outpaintDragRef = useRef<{
+        handle: OutpaintHandleDir;
+        startX: number;
+        startY: number;
+        startFrameDims: { w: number; h: number };
+        startImgTransform: { x: number; y: number; scale: number; rotation: number };
+    } | null>(null);
+    const layerDragRef = useRef<{
+        layerId: string;
+        startX: number;
+        startY: number;
+        originX: number;
+        originY: number;
+    } | null>(null);
     const [isMagnetActive, setIsMagnetActive] = useState(false); // Default to off per user request
     const [isOverRotationHandle, setIsOverRotationHandle] = useState(false);
 
@@ -403,8 +489,24 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
         zoom: 1,
     });
     const [revolveTool, setRevolveTool] = useState<'orbit' | 'pan'>('orbit');
+    const [hasNeuralDepth, setHasNeuralDepth] = useState(false);
+    const [isLoadingNeuralDepth, setIsLoadingNeuralDepth] = useState(false);
+    const neuralDepthMapRef = useRef<ImageData | null>(null);
+    const revolveTransformRef = useRef(revolveTransform);
     const pointCloudRef = useRef<GaussianPointCloud | null>(null);
     const revolveCanvasRef = useRef<HTMLCanvasElement>(null);
+
+    useEffect(() => {
+        revolveTransformRef.current = revolveTransform;
+    }, [revolveTransform]);
+
+    useEffect(() => {
+        if (isDraggingOutpaintRatioRef.current) {
+            isDraggingOutpaintRatioRef.current = false;
+            return;
+        }
+        setCustomFrameDims(null);
+    }, [ratio]);
 
     // --- Interaction State ---
     const [interactionState, setInteractionState] = useState<InteractionType>('idle');
@@ -463,6 +565,19 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
 
     // --- Initialization ---
     useEffect(() => {
+        if (prevActiveSourceUrlRef.current !== activeSourceUrl) {
+            prevActiveSourceUrlRef.current = activeSourceUrl;
+            neuralDepthMapRef.current = null;
+            setHasNeuralDepth(false);
+            setMaskHistory(resetHistoryState([]));
+            setSelectionMoveOffset({ dx: 0, dy: 0, scale: 1 });
+            setInvertMask(false);
+            setMaskDilationPx(0);
+            setCustomFrameDims(null);
+            clearDraftRectState();
+            setStudioInlineNotice(null);
+        }
+
         if (!activeSourceUrl) {
             loadedSourceUrlRef.current = null;
             setImgElement(null);
@@ -543,6 +658,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
         try {
             pointCloudRef.current = createGaussianPointCloudFromImage(imgElement, originalDims.w, originalDims.h, {
                 sampleDensity: 'draft',
+                ...(neuralDepthMapRef.current ? { externalDepthMap: neuralDepthMapRef.current } : {}),
             });
         } catch (e) {
             console.warn('Failed to build 3DGS point cloud:', e);
@@ -590,6 +706,9 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
         if (mode === 'inpaint' || mode === 'revolve' || mode === 'layers') {
             return { w: originalDims.w, h: originalDims.h };
         }
+        if (mode === 'outpaint' && customFrameDims && customFrameDims.w > 0 && customFrameDims.h > 0) {
+            return customFrameDims;
+        }
 
         try {
             const ratioStr = ratio || '1:1';
@@ -603,7 +722,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
             console.error('Error in getFrameDims ratio parsing', err, ratio);
             return { w: 1024, h: 1024 };
         }
-    }, [mode, ratio, originalDims]);
+    }, [mode, ratio, originalDims, customFrameDims]);
 
     const frameDims = getFrameDims();
 
@@ -668,6 +787,154 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
         return screenPointToWorkspacePoint(screenX, screenY, eventSurfaceRef.current.getBoundingClientRect(), viewport);
     };
 
+    const runSmartSegmentation = useCallback(
+        async (params: { point?: { x: number; y: number }; query?: string }) => {
+            if (!activeSourceUrl || isSegmenting || isGenerating) {
+                return;
+            }
+            const requestSourceUrl = activeSourceUrl;
+            setStudioInlineNotice(null);
+            setIsSegmenting(true);
+            try {
+                const response = await segmentEditorObjects({
+                    imageDataUrl: requestSourceUrl,
+                    point: params.point ?? null,
+                    query: params.query ?? null,
+                });
+                if (!isMountedRef.current || activeSourceUrlRef.current !== requestSourceUrl) {
+                    return;
+                }
+                const newShapes: MaskShape[] = [];
+                for (const obj of response.objects || []) {
+                    const poly = Array.isArray(obj.polygon) ? obj.polygon : [];
+                    if (poly.length >= 3) {
+                        newShapes.push({
+                            kind: 'lasso',
+                            points: poly.map(([nx, ny]) => ({
+                                x: Math.round((nx / 1000) * originalDims.w),
+                                y: Math.round((ny / 1000) * originalDims.h),
+                            })),
+                            color: '#ff3232',
+                        });
+                    }
+                }
+                if (newShapes.length > 0) {
+                    setMaskHistory((prev) => commitHistoryPresent(prev, [...prev.present, ...newShapes]));
+                } else {
+                    setStudioInlineNotice(t('nb3SmartSelectNoResults'));
+                }
+            } catch (err) {
+                if (!isMountedRef.current || activeSourceUrlRef.current !== requestSourceUrl) {
+                    return;
+                }
+                const msg = err instanceof Error && err.message.trim() ? err.message : t('statusFailed');
+                setStudioInlineNotice(msg);
+                console.warn('Smart segmentation failed:', err);
+            } finally {
+                if (isMountedRef.current) {
+                    setIsSegmenting(false);
+                }
+            }
+        },
+        [activeSourceUrl, isGenerating, isSegmenting, originalDims.h, originalDims.w, t],
+    );
+
+    const handleFetchNb3NeuralDepth = useCallback(async () => {
+        if (!isNb3Model || !activeSourceUrl || isLoadingNeuralDepth || isGenerating) {
+            return;
+        }
+        const requestSourceUrl = activeSourceUrl;
+        setStudioInlineNotice(null);
+        setIsLoadingNeuralDepth(true);
+        try {
+            const response = await generateNb3PerceptionMap({
+                imageDataUrl: requestSourceUrl,
+                mode: 'depth',
+            });
+            if (!isMountedRef.current || activeSourceUrlRef.current !== requestSourceUrl) {
+                return;
+            }
+            const depthImg = new Image();
+            depthImg.crossOrigin = 'anonymous';
+            await new Promise<void>((resolve, reject) => {
+                depthImg.onload = () => resolve();
+                depthImg.onerror = () => reject(new Error('Failed to load neural depth map'));
+                depthImg.src = response.imageUrl;
+            });
+            if (!isMountedRef.current || activeSourceUrlRef.current !== requestSourceUrl) {
+                return;
+            }
+            const depthCanvas = document.createElement('canvas');
+            depthCanvas.width = Math.max(1, depthImg.width || originalDims.w || 256);
+            depthCanvas.height = Math.max(1, depthImg.height || originalDims.h || 256);
+            const depthCtx = depthCanvas.getContext('2d');
+            if (depthCtx && typeof depthCtx.getImageData === 'function') {
+                depthCtx.drawImage(depthImg, 0, 0, depthCanvas.width, depthCanvas.height);
+                const depthData = depthCtx.getImageData(0, 0, depthCanvas.width, depthCanvas.height);
+                neuralDepthMapRef.current = depthData;
+                setHasNeuralDepth(true);
+                if (imgElement && originalDims.w > 0 && originalDims.h > 0) {
+                    pointCloudRef.current = createGaussianPointCloudFromImage(imgElement, originalDims.w, originalDims.h, {
+                        sampleDensity: 'draft',
+                        externalDepthMap: depthData,
+                    });
+                    if (revolveCanvasRef.current && pointCloudRef.current.splats.length > 0) {
+                        renderGaussianSplatsToCanvas(
+                            revolveCanvasRef.current,
+                            pointCloudRef.current,
+                            revolveTransformRef.current,
+                            revolveCanvasRef.current.width,
+                            revolveCanvasRef.current.height,
+                            {
+                                clearColor: '#0b0f17',
+                                splatScaleMultiplier: 1.35,
+                                renderMode: 'gaussian',
+                            },
+                        );
+                    }
+                }
+            }
+        } catch (err) {
+            if (!isMountedRef.current || activeSourceUrlRef.current !== requestSourceUrl) {
+                return;
+            }
+            const msg = err instanceof Error && err.message.trim() ? err.message : t('statusFailed');
+            setStudioInlineNotice(msg);
+            console.warn('NB3 neural depth generation failed:', err);
+        } finally {
+            if (isMountedRef.current) {
+                setIsLoadingNeuralDepth(false);
+            }
+        }
+    }, [
+        activeSourceUrl,
+        imgElement,
+        isGenerating,
+        isLoadingNeuralDepth,
+        isNb3Model,
+        originalDims.h,
+        originalDims.w,
+        t,
+    ]);
+
+    const handleOutpaintHandlePointerDown = useCallback(
+        (handle: OutpaintHandleDir, e: React.PointerEvent) => {
+            if (isGenerating || mode !== 'outpaint') return;
+            e.stopPropagation();
+            e.preventDefault();
+            outpaintDragRef.current = {
+                handle,
+                startX: e.clientX,
+                startY: e.clientY,
+                startFrameDims: { ...frameDims },
+                startImgTransform: { ...imgTransform },
+            };
+            setInteractionState('resizing_outpaint_frame');
+            setPointerStart({ x: e.clientX, y: e.clientY });
+        },
+        [frameDims, imgTransform, isGenerating, mode],
+    );
+
     const handlePointerDown = (e: React.PointerEvent) => {
         if (isGenerating) return;
         e.preventDefault();
@@ -693,6 +960,22 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
             }
             setStateStart({ ...revolveTransform });
             return;
+        }
+
+        // Layer Studio drag reposition of selected visible layer
+        if (mode === 'layers' && e.button === 0 && !isSpacePressed && activeTool !== 'pan') {
+            const targetLayer = layers.find((layer) => layer.id === selectedLayerId) || layers[0];
+            if (targetLayer && targetLayer.visible) {
+                layerDragRef.current = {
+                    layerId: targetLayer.id,
+                    startX: clientX,
+                    startY: clientY,
+                    originX: targetLayer.x ?? 0,
+                    originY: targetLayer.y ?? 0,
+                };
+                setInteractionState('dragging_layer');
+                return;
+            }
         }
 
         // Pan Logic (inpaint / outpaint / layers)
@@ -729,6 +1012,29 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     rectDragStartRef.current = { x: canvasX, y: canvasY };
                     draftRectRef.current = null;
                     setDraftRect(null);
+                } else if (retouchMode === 'mask' && activeTool === 'lasso') {
+                    setInteractionState('drawing');
+                    const { x, y } = screenToContent(clientX, clientY);
+                    const canvasX = Math.max(0, Math.min(originalDims.w, x + originalDims.w / 2));
+                    const canvasY = Math.max(0, Math.min(originalDims.h, y + originalDims.h / 2));
+                    const initialPts = [{ x: canvasX, y: canvasY }];
+                    draftLassoPointsRef.current = initialPts;
+                    setDraftLassoPoints(initialPts);
+                } else if (retouchMode === 'mask' && activeTool === 'smart-select') {
+                    const { x, y } = screenToContent(clientX, clientY);
+                    const canvasX = x + originalDims.w / 2;
+                    const canvasY = y + originalDims.h / 2;
+                    if (originalDims.w > 0 && originalDims.h > 0) {
+                        const normX = Math.max(0, Math.min(1000, Math.round((canvasX / originalDims.w) * 1000)));
+                        const normY = Math.max(0, Math.min(1000, Math.round((canvasY / originalDims.h) * 1000)));
+                        void runSmartSegmentation({
+                            point: { x: normX, y: normY },
+                            query: smartSelectQuery.trim() || undefined,
+                        });
+                    }
+                } else if (retouchMode === 'mask' && activeTool === 'move-selection') {
+                    setInteractionState('moving_selection');
+                    setStateStart({ x: selectionMoveOffset.dx, y: selectionMoveOffset.dy, scale: selectionMoveOffset.scale });
                 } else if (retouchMode === 'mask' && activeTool === 'eraser') {
                     setInteractionState('drawing');
                     const { x, y } = screenToContent(clientX, clientY);
@@ -838,6 +1144,36 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
             rawDeg = normalizeAngle(rawDeg);
             const finalDeg = snapAngle(rawDeg, isMagnetActive);
             setImgTransform((prev) => ({ ...prev, rotation: finalDeg }));
+        } else if (interactionState === 'dragging_layer' && layerDragRef.current) {
+            const drag = layerDragRef.current;
+            const nextX = Math.round(drag.originX + (clientX - drag.startX) / Math.max(0.05, viewport.zoom));
+            const nextY = Math.round(drag.originY + (clientY - drag.startY) / Math.max(0.05, viewport.zoom));
+            setLayers((prev) =>
+                prev.map((layer) => (layer.id === drag.layerId ? { ...layer, x: nextX, y: nextY } : layer)),
+            );
+        } else if (interactionState === 'resizing_outpaint_frame' && outpaintDragRef.current) {
+            const drag = outpaintDragRef.current;
+            const dxContent = (clientX - drag.startX) / Math.max(0.05, viewport.zoom);
+            const dyContent = (clientY - drag.startY) / Math.max(0.05, viewport.zoom);
+            const updated = applyAsymmetricOutpaintHandleDrag({
+                handle: drag.handle,
+                dxContent,
+                dyContent,
+                frameDims: drag.startFrameDims,
+                imgTransform: drag.startImgTransform,
+            });
+            setCustomFrameDims(updated.frameDims);
+            setImgTransform(updated.imgTransform);
+            if (updated.closestRatio !== ratio) {
+                isDraggingOutpaintRatioRef.current = true;
+                onRatioChange(updated.closestRatio);
+            }
+        } else if (interactionState === 'moving_selection' && stateStart && 'scale' in stateStart) {
+            setSelectionMoveOffset({
+                dx: Math.round(stateStart.x + dx / Math.max(0.05, viewport.zoom)),
+                dy: Math.round(stateStart.y + dy / Math.max(0.05, viewport.zoom)),
+                scale: stateStart.scale,
+            });
         } else if (interactionState === 'drawing') {
             const { x, y } = screenToContent(clientX, clientY);
             const canvasX = x + originalDims.w / 2;
@@ -852,10 +1188,16 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     );
                     draftRectRef.current = nextDraft;
                     setDraftRect(nextDraft);
+                } else if (activeTool === 'lasso' && draftLassoPointsRef.current) {
+                    const clampedX = Math.max(0, Math.min(originalDims.w, canvasX));
+                    const clampedY = Math.max(0, Math.min(originalDims.h, canvasY));
+                    const nextPts = [...draftLassoPointsRef.current, { x: clampedX, y: clampedY }];
+                    draftLassoPointsRef.current = nextPts;
+                    setDraftLassoPoints(nextPts);
                 } else {
                     setMaskHistory((prev) => {
                         const last = prev.present[prev.present.length - 1];
-                        if (!last || last.kind === 'rect') {
+                        if (!last || last.kind === 'rect' || last.kind === 'lasso') {
                             return prev;
                         }
                         const updated: MaskShape = {
@@ -887,18 +1229,35 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     commitHistoryPresent(prev, [...prev.present, { kind: 'rect', ...finalizedRect, color: '#ff3232' }]),
                 );
             }
+        } else if (interactionState === 'drawing' && retouchMode === 'mask' && activeTool === 'lasso') {
+            const finalizedPts = draftLassoPointsRef.current;
+            draftLassoPointsRef.current = null;
+            setDraftLassoPoints(null);
+            if (finalizedPts && finalizedPts.length >= 3) {
+                setMaskHistory((prev) =>
+                    commitHistoryPresent(prev, [...prev.present, { kind: 'lasso', points: finalizedPts, color: '#ff3232' }]),
+                );
+            }
         } else {
             rectDragStartRef.current = null;
             draftRectRef.current = null;
             if (draftRect !== null) {
                 setDraftRect(null);
             }
+            draftLassoPointsRef.current = null;
+            if (draftLassoPoints !== null) {
+                setDraftLassoPoints(null);
+            }
         }
+        layerDragRef.current = null;
+        outpaintDragRef.current = null;
         setInteractionState('idle');
     };
 
     const handlePointerCancel = () => {
         clearDraftRectState();
+        layerDragRef.current = null;
+        outpaintDragRef.current = null;
         setInteractionState('idle');
     };
 
@@ -979,11 +1338,16 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
             if (ctx) {
                 ctx.clearRect(0, 0, originalDims.w, originalDims.h);
 
-                // Draw Mask Shapes (Brush, Rect, Eraser + live draft preview)
+                // Draw Mask Shapes (Brush, Rect, Lasso, Eraser + live draft preview)
                 if (retouchMode === 'mask') {
                     renderMaskShapesToOverlayCanvas(ctx, maskPaths, {
                         strokeStyle: '#ff3232',
                         draftRect,
+                        draftLassoPoints,
+                        invertMask,
+                        dilationPx: maskDilationPx,
+                        width: originalDims.w,
+                        height: originalDims.h,
                     });
                 }
 
@@ -1001,7 +1365,19 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                 }
             }
         }
-    }, [maskPaths, draftRect, doodlePaths, textLabels, originalDims, mode, retouchMode, resolutionScale]);
+    }, [
+        maskPaths,
+        draftRect,
+        draftLassoPoints,
+        invertMask,
+        maskDilationPx,
+        doodlePaths,
+        textLabels,
+        originalDims,
+        mode,
+        retouchMode,
+        resolutionScale,
+    ]);
 
     // --- Mode Switching & History ---
     const handleSwitchMode = (target: EditMode) => {
@@ -1075,6 +1451,15 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
         draftRectRef.current = null;
         setDraftRect(null);
         rectDragStartRef.current = null;
+        draftLassoPointsRef.current = null;
+        setDraftLassoPoints(null);
+        setInvertMask(false);
+        setMaskDilationPx(0);
+        setSelectionMoveOffset({ dx: 0, dy: 0, scale: 1 });
+        setCustomFrameDims(null);
+        neuralDepthMapRef.current = null;
+        setHasNeuralDepth(false);
+        setStudioInlineNotice(null);
         setShowTextRetouchInspector(false);
         setTextEditSpec({
             targetText: '',
@@ -1163,13 +1548,197 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
         );
     }, []);
 
+    const handleMoveLayer = useCallback((layerId: string, direction: 'up' | 'down') => {
+        setLayers((prev) => {
+            const idx = prev.findIndex((layer) => layer.id === layerId);
+            if (idx < 0) return prev;
+            const targetIdx = direction === 'up' ? idx + 1 : idx - 1;
+            if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+            const next = [...prev];
+            const [item] = next.splice(idx, 1);
+            next.splice(targetIdx, 0, item);
+            return next;
+        });
+    }, []);
+
+    const handleDeleteLayer = useCallback(
+        (layerId: string) => {
+            const next = layers.filter((layer) => layer.id !== layerId);
+            setLayers(next);
+            if (selectedLayerId === layerId) {
+                setSelectedLayerId(next[0]?.id ?? null);
+            }
+        },
+        [layers, selectedLayerId],
+    );
+
+    const handleUpdateLayer = useCallback((layerId: string, patch: Partial<EditorLayerItem>) => {
+        setLayers((prev) =>
+            prev.map((layer) => (layer.id === layerId ? { ...layer, ...patch } : layer)),
+        );
+    }, []);
+
+    const handleResetLayerTransform = useCallback((layerId: string) => {
+        setLayers((prev) =>
+            prev.map((layer) =>
+                layer.id === layerId ? { ...layer, x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 } : layer,
+            ),
+        );
+    }, []);
+
+    const loadVisibleLayerImages = useCallback(async () => {
+        const imagesById: Record<string, CanvasImageSource | undefined> = {};
+        let failedCount = 0;
+        const visible = layers.filter((layer) => layer.visible);
+        await Promise.all(
+            visible.map(async (layer) => {
+                const img = new Image();
+                img.crossOrigin = 'anonymous';
+                await new Promise<void>((resolve) => {
+                    img.onload = () => {
+                        imagesById[layer.id] = img;
+                        resolve();
+                    };
+                    img.onerror = () => {
+                        failedCount += 1;
+                        resolve();
+                    };
+                    img.src = layer.imageUrl;
+                });
+            }),
+        );
+        return { imagesById, failedCount };
+    }, [layers]);
+
+    const handleFlattenLayers = useCallback(async () => {
+        if (layers.length === 0 || isCompositingLayersRef.current) return;
+        isCompositingLayersRef.current = true;
+        setIsCompositingLayers(true);
+        setStudioInlineNotice(null);
+        try {
+            const { imagesById, failedCount } = await loadVisibleLayerImages();
+            if (!isMountedRef.current) return;
+            if (failedCount > 0) {
+                setStudioInlineNotice(t('errInvalidImage'));
+                return;
+            }
+            const w = originalDims.w || 512;
+            const h = originalDims.h || 512;
+            const flattened = exportFlattenedLayersDataUrl({
+                layers,
+                imagesById,
+                width: w,
+                height: h,
+            });
+            if (!flattened) return;
+            const link = document.createElement('a');
+            link.href = flattened;
+            link.download = 'flattened-layers.png';
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+        } finally {
+            isCompositingLayersRef.current = false;
+            if (isMountedRef.current) {
+                setIsCompositingLayers(false);
+            }
+        }
+    }, [layers, loadVisibleLayerImages, originalDims.h, originalDims.w, t]);
+
+    const handleHarmonizeLayers = useCallback(async () => {
+        if (!isNb3Model || isGenerating || layers.length === 0 || isCompositingLayersRef.current) return;
+        isCompositingLayersRef.current = true;
+        setIsCompositingLayers(true);
+        setStudioInlineNotice(null);
+        try {
+            const { imagesById, failedCount } = await loadVisibleLayerImages();
+            if (!isMountedRef.current) return;
+            if (failedCount > 0) {
+                setStudioInlineNotice(t('errInvalidImage'));
+                return;
+            }
+            const w = originalDims.w || 512;
+            const h = originalDims.h || 512;
+            const compositeUrl =
+                exportFlattenedLayersDataUrl({
+                    layers,
+                    imagesById,
+                    width: w,
+                    height: h,
+                }) || activeSourceUrl;
+            if (!compositeUrl) return;
+
+            const maskCanvas = document.createElement('canvas');
+            maskCanvas.width = w;
+            maskCanvas.height = h;
+            const maskCtx = maskCanvas.getContext('2d');
+            if (maskCtx) {
+                maskCtx.fillStyle = '#FFFFFF';
+                maskCtx.fillRect(0, 0, w, h);
+            }
+            const fullWhiteMaskUrl = maskCanvas.toDataURL('image/png');
+            const harmonizePrompt =
+                prompt.trim() ||
+                'Harmonize lighting, color temperature, shadows, edges, and atmospheric perspective across all composited layers while preserving every element position and identity.';
+            onGenerate(
+                harmonizePrompt,
+                compositeUrl,
+                1,
+                size,
+                'Layer Harmonize',
+                objectImages,
+                characterImages,
+                ratio,
+                undefined,
+                withNb3SessionFlags({
+                    task: 'hard_mask_edit',
+                    baseImageInput: compositeUrl,
+                    maskImageInput: fullWhiteMaskUrl,
+                    ...(maskDilationPx > 0 ? { maskDilationPx } : {}),
+                }),
+            );
+        } finally {
+            isCompositingLayersRef.current = false;
+            if (isMountedRef.current) {
+                setIsCompositingLayers(false);
+            }
+        }
+    }, [
+        activeSourceUrl,
+        characterImages,
+        isGenerating,
+        isNb3Model,
+        layers,
+        loadVisibleLayerImages,
+        maskDilationPx,
+        objectImages,
+        onGenerate,
+        originalDims.h,
+        originalDims.w,
+        prompt,
+        ratio,
+        size,
+        t,
+        withNb3SessionFlags,
+    ]);
+
     const handleEditLayerInRetouch = useCallback(
         (layer: EditorLayerItem) => {
             setMaskHistory(resetHistoryState([]));
             setDoodleHistory(resetHistoryState({ paths: [], texts: [] }));
+            setSelectionMoveOffset({ dx: 0, dy: 0, scale: 1 });
+            setInvertMask(false);
+            setMaskDilationPx(0);
+            setCustomFrameDims(null);
+            neuralDepthMapRef.current = null;
+            setHasNeuralDepth(false);
+            setStudioInlineNotice(null);
             rectDragStartRef.current = null;
             draftRectRef.current = null;
             setDraftRect(null);
+            draftLassoPointsRef.current = null;
+            setDraftLassoPoints(null);
+            setActiveNb3InteractionId(null);
             setActiveSourceUrl(layer.imageUrl);
             onModeChange('inpaint');
             setRetouchMode('mask');
@@ -1190,13 +1759,102 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     : task === 'transparent_cutout'
                       ? 'Transparent Cutout'
                       : 'SVG Layering';
-            onGenerate(prompt.trim(), activeSourceUrl, 1, size, modeLabel, [], [], ratio, undefined, {
-                task,
-                baseImageInput: activeSourceUrl,
-            });
+            onGenerate(
+                prompt.trim(),
+                activeSourceUrl,
+                1,
+                size,
+                modeLabel,
+                [],
+                [],
+                ratio,
+                undefined,
+                withNb3SessionFlags({
+                    task,
+                    baseImageInput: activeSourceUrl,
+                }),
+            );
         },
-        [activeSourceUrl, isGenerating, isNb3Model, onGenerate, prompt, ratio, size],
+        [activeSourceUrl, isGenerating, isNb3Model, onGenerate, prompt, ratio, size, withNb3SessionFlags],
     );
+
+    const handleMagicErase = useCallback(() => {
+        if (!imgElement || originalDims.w === 0 || isGenerating || !hasActiveMaskShapes(maskPaths)) {
+            return;
+        }
+        const erasePrompt =
+            'Completely remove the object inside the white masked region and seamlessly reconstruct the natural background texture, lighting, and shadows.';
+        if (isNb3Model) {
+            const binaryMaskUrl = exportBinaryMaskDataUrl(originalDims.w, originalDims.h, maskPaths, {
+                invertMask,
+                dilationPx: maskDilationPx,
+            });
+            if (!binaryMaskUrl) return;
+            const baseCanvas = document.createElement('canvas');
+            baseCanvas.width = originalDims.w;
+            baseCanvas.height = originalDims.h;
+            const baseCtx = baseCanvas.getContext('2d');
+            if (!baseCtx) return;
+            baseCtx.drawImage(imgElement, 0, 0, originalDims.w, originalDims.h);
+            const cleanBaseUrl = baseCanvas.toDataURL('image/png');
+            onGenerate(
+                erasePrompt,
+                cleanBaseUrl,
+                batchSize,
+                size,
+                'Magic Erase',
+                objectImages,
+                characterImages,
+                ratio,
+                undefined,
+                withNb3SessionFlags({
+                    task: 'hard_mask_edit',
+                    baseImageInput: cleanBaseUrl,
+                    maskImageInput: binaryMaskUrl,
+                    ...(maskDilationPx > 0 ? { maskDilationPx } : {}),
+                }),
+            );
+            return;
+        }
+
+        const canvas = document.createElement('canvas');
+        canvas.width = originalDims.w;
+        canvas.height = originalDims.h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        renderMaskShapesToCompositeCanvas(ctx, imgElement, originalDims.w, originalDims.h, maskPaths, {
+            maskColor: '#00ff00',
+            invertMask,
+            dilationPx: maskDilationPx,
+        });
+        onGenerate(
+            `${erasePrompt} Replace the bright green masked region (R:0, G:255, B:0).`,
+            canvas.toDataURL('image/png'),
+            batchSize,
+            size,
+            'Magic Erase',
+            objectImages,
+            characterImages,
+            ratio,
+            undefined,
+        );
+    }, [
+        batchSize,
+        characterImages,
+        imgElement,
+        invertMask,
+        isGenerating,
+        isNb3Model,
+        maskDilationPx,
+        maskPaths,
+        objectImages,
+        onGenerate,
+        originalDims.h,
+        originalDims.w,
+        ratio,
+        size,
+        withNb3SessionFlags,
+    ]);
 
     // --- Final Generation ---
     const buildEditorSubmissionPayload = (options?: {
@@ -1229,10 +1887,10 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                 finalPrompt: '',
                 base64: baseUrl,
                 finalModeLabel: 'Direct Upscale',
-                nb3StudioRequest: {
+                nb3StudioRequest: withNb3SessionFlags({
                     task: 'upscale',
                     baseImageInput: baseUrl,
-                },
+                }),
                 targetRatioOverride: undefined,
                 hasRatioOverride: true,
             };
@@ -1291,9 +1949,45 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
 
         if (mode === 'inpaint') {
             if (retouchMode === 'mask') {
+                const hasMoveOffset =
+                    selectionMoveOffset.dx !== 0 ||
+                    selectionMoveOffset.dy !== 0 ||
+                    selectionMoveOffset.scale !== 1;
+                if (useNb3Native && hasMoveOffset && hasActiveMaskShapes(maskPaths)) {
+                    const movedPair = exportMovedSelectionHardMaskPair({
+                        img: imgElement,
+                        width: originalDims.w,
+                        height: originalDims.h,
+                        shapes: maskPaths,
+                        dx: selectionMoveOffset.dx,
+                        dy: selectionMoveOffset.dy,
+                        scale: selectionMoveOffset.scale,
+                        dilationPx: maskDilationPx,
+                    });
+                    if (movedPair) {
+                        const movePrompt =
+                            prompt.trim() ||
+                            'Fill the vacated background cleanly and seamlessly blend shadows and contact edges around the repositioned object.';
+                        return {
+                            finalPrompt: movePrompt,
+                            base64: movedPair.baseImageInput,
+                            finalModeLabel: 'Object Reposition',
+                            nb3StudioRequest: withNb3SessionFlags({
+                                task: 'hard_mask_edit',
+                                baseImageInput: movedPair.baseImageInput,
+                                maskImageInput: movedPair.maskImageInput,
+                                ...(maskDilationPx > 0 ? { maskDilationPx } : {}),
+                            }),
+                        };
+                    }
+                }
+
                 const binaryMaskUrl =
                     useNb3Native && hasActiveMaskShapes(maskPaths)
-                        ? exportBinaryMaskDataUrl(originalDims.w, originalDims.h, maskPaths)
+                        ? exportBinaryMaskDataUrl(originalDims.w, originalDims.h, maskPaths, {
+                              invertMask,
+                              dilationPx: maskDilationPx,
+                          })
                         : null;
 
                 if (useNb3Native && binaryMaskUrl) {
@@ -1303,12 +1997,13 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                         prompt.trim() ||
                         'Edit only the white masked region seamlessly while preserving all black regions identically.';
                     finalPrompt = buildLocalizedTextEditPrompt(baseInstruction, hasTextEdit ? textEditSpec : null);
-                    nb3StudioRequest = {
+                    nb3StudioRequest = withNb3SessionFlags({
                         task: 'hard_mask_edit',
                         baseImageInput: cleanBaseUrl,
                         maskImageInput: binaryMaskUrl,
                         ...(hasTextEdit ? { textEdit: textEditSpec } : {}),
-                    };
+                        ...(maskDilationPx > 0 ? { maskDilationPx } : {}),
+                    });
                     return {
                         finalPrompt,
                         base64: cleanBaseUrl,
@@ -1322,9 +2017,11 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     ctx.drawImage(imgElement, 0, 0, originalDims.w, originalDims.h);
                     finalPrompt = buildLocalizedTextEditPrompt(prompt.trim(), hasTextEdit ? textEditSpec : null);
                 } else {
-                    // Legacy #00ff00 green composite (supports brush, rect, and eraser subtraction)
+                    // Legacy #00ff00 green composite (supports brush, rect, lasso, invert, and eraser subtraction)
                     renderMaskShapesToCompositeCanvas(ctx, imgElement, originalDims.w, originalDims.h, maskPaths, {
                         maskColor: '#00ff00',
+                        invertMask,
+                        dilationPx: maskDilationPx,
                     });
                     if (hasTextEdit) {
                         finalPrompt = buildLocalizedTextEditPrompt(finalPrompt, textEditSpec);
@@ -1356,9 +2053,36 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
             try {
                 submissionCloud = createGaussianPointCloudFromImage(imgElement, subW, subH, {
                     sampleDensity: 'submission',
+                    ...(neuralDepthMapRef.current ? { externalDepthMap: neuralDepthMapRef.current } : {}),
                 });
             } catch (e) {
                 console.warn('Failed to build high-density submission point cloud, falling back to draft:', e);
+            }
+
+            if (useNb3Native && submissionCloud && submissionCloud.splats.length > 0) {
+                const revolvePair = exportRevolveHardMaskPair({
+                    cloud: submissionCloud,
+                    camera: submissionRevolveTransform,
+                    width: subW,
+                    height: subH,
+                    dilationPx: maskDilationPx,
+                });
+                if (revolvePair) {
+                    const revolvePrompt =
+                        prompt.trim() ||
+                        'Synthesize realistic novel-view geometry and background inside the white disocclusion mask while keeping the rendered 3D subject intact.';
+                    return {
+                        finalPrompt: revolvePrompt,
+                        base64: revolvePair.baseImageInput,
+                        finalModeLabel: 'Revolve Hard Mask',
+                        nb3StudioRequest: withNb3SessionFlags({
+                            task: 'hard_mask_edit',
+                            baseImageInput: revolvePair.baseImageInput,
+                            maskImageInput: revolvePair.maskImageInput,
+                            ...(maskDilationPx > 0 ? { maskDilationPx } : {}),
+                        }),
+                    };
+                }
             }
 
             if (submissionCloud && submissionCloud.splats.length > 0) {
@@ -1388,6 +2112,7 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                     frameDims,
                     originalDims,
                     imgTransform,
+                    dilationPx: maskDilationPx,
                 });
                 if (pair) {
                     const outpaintBasePrompt =
@@ -1397,11 +2122,12 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                         finalPrompt: outpaintBasePrompt,
                         base64: pair.baseImageInput,
                         finalModeLabel,
-                        nb3StudioRequest: {
+                        nb3StudioRequest: withNb3SessionFlags({
                             task: 'hard_mask_edit',
                             baseImageInput: pair.baseImageInput,
                             maskImageInput: pair.maskImageInput,
-                        },
+                            ...(maskDilationPx > 0 ? { maskDilationPx } : {}),
+                        }),
                     };
                 }
             }
@@ -1928,6 +2654,27 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                     >
                                         {t('btnReset')}
                                     </button>
+                                    {isNb3Model ? (
+                                        <>
+                                            <div className="w-px bg-gray-300 dark:bg-gray-700 mx-1"></div>
+                                            <button
+                                                type="button"
+                                                data-testid="editor-revolve-nb3-depth-btn"
+                                                onClick={() => void handleFetchNb3NeuralDepth()}
+                                                disabled={isGenerating || isLoadingNeuralDepth || !activeSourceUrl}
+                                                className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition-colors disabled:opacity-50 ${
+                                                    hasNeuralDepth
+                                                        ? 'bg-emerald-500 text-black shadow-sm'
+                                                        : 'text-gray-600 hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800'
+                                                }`}
+                                                title={t('nb3RevolveNeuralDepthHint')}
+                                            >
+                                                {isLoadingNeuralDepth
+                                                    ? t('nb3RevolveNeuralDepthLoading')
+                                                    : t('nb3RevolveNeuralDepthBtn')}
+                                            </button>
+                                        </>
+                                    ) : null}
                                 </>
                             ) : mode === 'layers' ? null : (
                                 <>
@@ -2172,6 +2919,108 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                             </svg>
                                         </button>
                                         <button
+                                            data-testid="editor-tool-lasso"
+                                            onClick={() => setActiveTool('lasso')}
+                                            disabled={isGenerating}
+                                            className={`p-3 rounded-lg transition-colors disabled:opacity-50 ${activeTool === 'lasso' ? 'bg-amber-500 text-black shadow-md' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                                            title={t('nb3ToolLasso')}
+                                            aria-label={t('nb3ToolLasso')}
+                                        >
+                                            <svg
+                                                className="h-6 w-6"
+                                                fill="none"
+                                                viewBox="0 0 24 24"
+                                                stroke="currentColor"
+                                                strokeWidth={2}
+                                                strokeLinecap="round"
+                                                strokeLinejoin="round"
+                                            >
+                                                <path d="M7 22a5 5 0 0 1-2-4" />
+                                                <path d="M7 16.93c.96.43 1.96.74 2.99.91" />
+                                                <path d="M3.34 14A6.8 6.8 0 0 1 2 10c0-4.42 4.48-8 10-8s10 3.58 10 8a7.19 7.19 0 0 1-.33 2" />
+                                                <path d="M5 18a2 2 0 1 0 0-4 2 2 0 0 0 0 4Z" />
+                                                <path d="M14.33 22h-.09a.35.35 0 0 1-.24-.32v-10a.34.34 0 0 1 .33-.34c.08 0 .15.03.21.08l7.34 6a.33.33 0 0 1-.21.59h-4.49l-2.57 3.85a.35.35 0 0 1-.28.14Z" />
+                                            </svg>
+                                        </button>
+                                        <button
+                                            data-testid="editor-tool-smart-select"
+                                            onClick={() => setActiveTool('smart-select')}
+                                            disabled={isGenerating}
+                                            className={`p-3 rounded-lg transition-colors disabled:opacity-50 ${activeTool === 'smart-select' ? 'bg-amber-500 text-black shadow-md' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                                            title={t('nb3ToolSmartSelect')}
+                                            aria-label={t('nb3ToolSmartSelect')}
+                                        >
+                                            <SparklesIcon className="h-6 w-6" />
+                                        </button>
+                                        <button
+                                            data-testid="editor-tool-move-selection"
+                                            onClick={() => setActiveTool('move-selection')}
+                                            disabled={isGenerating || !hasActiveMaskShapes(maskPaths)}
+                                            className={`p-3 rounded-lg transition-colors disabled:opacity-40 ${activeTool === 'move-selection' ? 'bg-amber-500 text-black shadow-md' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                                            title={t('nb3ToolMoveSelection')}
+                                            aria-label={t('nb3ToolMoveSelection')}
+                                        >
+                                            <svg
+                                                className="h-6 w-6"
+                                                fill="none"
+                                                viewBox="0 0 24 24"
+                                                stroke="currentColor"
+                                                strokeWidth={2}
+                                                strokeLinecap="round"
+                                                strokeLinejoin="round"
+                                            >
+                                                <path d="M5 9l-3 3 3 3" />
+                                                <path d="M9 5l3-3 3 3" />
+                                                <path d="M15 19l-3 3-3-3" />
+                                                <path d="M19 9l3 3-3 3" />
+                                                <path d="M2 12h20" />
+                                                <path d="M12 2v20" />
+                                            </svg>
+                                        </button>
+                                        <button
+                                            data-testid="editor-mask-invert-toggle"
+                                            aria-pressed={invertMask}
+                                            onClick={() => setInvertMask((prev) => !prev)}
+                                            disabled={isGenerating}
+                                            className={`p-3 rounded-lg transition-colors disabled:opacity-50 ${invertMask ? 'bg-amber-500 text-black shadow-md' : 'text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800'}`}
+                                            title={t('nb3MaskInvert')}
+                                            aria-label={t('nb3MaskInvert')}
+                                        >
+                                            <svg
+                                                className="h-6 w-6"
+                                                fill="none"
+                                                viewBox="0 0 24 24"
+                                                stroke="currentColor"
+                                                strokeWidth={2}
+                                            >
+                                                <circle cx="12" cy="12" r="9" />
+                                                <path d="M12 3v18a9 9 0 0 0 0-18Z" fill="currentColor" />
+                                            </svg>
+                                        </button>
+                                        <select
+                                            data-testid="editor-mask-dilation-select"
+                                            value={String(maskDilationPx)}
+                                            disabled={isGenerating}
+                                            aria-label={t('nb3MaskDilation')}
+                                            title={t('nb3MaskDilation')}
+                                            onChange={(e) => setMaskDilationPx(Number(e.target.value))}
+                                            className="rounded-lg border border-gray-300 bg-white/90 px-1 py-1 text-[10px] font-mono font-bold text-gray-800 outline-none focus:border-amber-500 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
+                                        >
+                                            <option value="0">0px</option>
+                                            <option value="3">3px</option>
+                                            <option value="6">6px</option>
+                                        </select>
+                                        <button
+                                            data-testid="editor-magic-erase-btn"
+                                            onClick={handleMagicErase}
+                                            disabled={isGenerating || !hasActiveMaskShapes(maskPaths)}
+                                            className="rounded-lg bg-red-500/15 p-2 text-[10px] font-bold text-red-600 transition-colors hover:bg-red-500/25 disabled:opacity-40 dark:text-red-300"
+                                            title={t('nb3MagicErase')}
+                                            aria-label={t('nb3MagicErase')}
+                                        >
+                                            {t('nb3MagicEraseShort')}
+                                        </button>
+                                        <button
                                             data-testid="editor-tool-eraser"
                                             onClick={() => setActiveTool('eraser')}
                                             disabled={isGenerating}
@@ -2235,6 +3084,38 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                             d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"
                                         />
                                     </svg>
+                                </button>
+                            </div>
+                        )}
+
+                        {mode === 'inpaint' && retouchMode === 'mask' && activeTool === 'smart-select' && (
+                            <div
+                                data-testid="editor-smart-select-bar"
+                                className="nbu-toolbar-shell pointer-events-auto fixed left-20 flex items-center gap-2 rounded-xl px-3 py-2 shadow-xl md:left-24"
+                                style={{ top: leftDockTopOffset ?? 120 }}
+                            >
+                                <input
+                                    data-testid="editor-smart-select-query"
+                                    type="text"
+                                    value={smartSelectQuery}
+                                    disabled={isGenerating || isSegmenting}
+                                    onChange={(e) => setSmartSelectQuery(e.target.value)}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter' && smartSelectQuery.trim()) {
+                                            void runSmartSegmentation({ query: smartSelectQuery.trim() });
+                                        }
+                                    }}
+                                    placeholder={t('nb3SmartSelectPlaceholder')}
+                                    className="w-48 rounded-lg border border-gray-300 bg-white/90 px-2.5 py-1 text-xs text-gray-900 outline-none focus:border-amber-500 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-900 dark:text-gray-100"
+                                />
+                                <button
+                                    type="button"
+                                    data-testid="editor-smart-select-run"
+                                    disabled={isGenerating || isSegmenting || !smartSelectQuery.trim()}
+                                    onClick={() => void runSmartSegmentation({ query: smartSelectQuery.trim() })}
+                                    className="rounded-lg bg-amber-500 px-2.5 py-1 text-xs font-bold text-black transition-colors hover:bg-amber-400 disabled:opacity-50"
+                                >
+                                    {isSegmenting ? t('nb3SmartSelectLoading') : t('nb3SmartSelectRun')}
                                 </button>
                             </div>
                         )}
@@ -2315,12 +3196,18 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                     selectedLayerId={selectedLayerId}
                                     onSelectLayer={setSelectedLayerId}
                                     onToggleLayerVisibility={handleToggleLayerVisibility}
+                                    onMoveLayer={handleMoveLayer}
+                                    onDeleteLayer={handleDeleteLayer}
+                                    onUpdateLayer={handleUpdateLayer}
+                                    onResetLayerTransform={handleResetLayerTransform}
+                                    onFlattenLayers={() => void handleFlattenLayers()}
+                                    onHarmonizeLayers={() => void handleHarmonizeLayers()}
                                     onEditLayerInRetouch={handleEditLayerInRetouch}
                                     showCheckerboard={showLayerCheckerboard}
                                     onToggleCheckerboard={() => setShowLayerCheckerboard((prev) => !prev)}
                                     onRunStudioTask={handleRunLayerStudioTask}
                                     isNb3Model={isNb3Model}
-                                    isGenerating={isGenerating}
+                                    isGenerating={isGenerating || isCompositingLayers}
                                     t={t}
                                 />
                             )}
@@ -2610,7 +3497,20 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                         </div>
                     </div>
                     {mode !== 'layers' && (
-                        <div className="pointer-events-auto mx-auto flex w-full max-w-[720px] items-center gap-3 px-4 pb-4">
+                        <div className="pointer-events-auto mx-auto flex w-full max-w-[780px] flex-wrap items-center justify-center gap-3 px-4 pb-4">
+                            {isNb3Model ? (
+                                <label className="nbu-toolbar-shell flex cursor-pointer items-center gap-1.5 rounded-full px-3 py-2 text-[11px] font-bold text-gray-800 shadow-md dark:text-gray-100">
+                                    <input
+                                        data-testid="editor-stay-in-studio-toggle"
+                                        type="checkbox"
+                                        checked={stayInEditor}
+                                        disabled={isGenerating}
+                                        onChange={(e) => setStayInEditor(e.target.checked)}
+                                        className="h-3.5 w-3.5 accent-amber-500"
+                                    />
+                                    <span>{t('nb3StayInStudio')}</span>
+                                </label>
+                            ) : null}
                             <Button
                                 data-testid="editor-generate"
                                 onClick={handleGenerateClick}
@@ -2647,6 +3547,24 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                         </div>
                     )}
                 </div>
+
+                {studioInlineNotice ? (
+                    <div
+                        data-testid="editor-studio-inline-notice"
+                        role="status"
+                        className="pointer-events-auto absolute left-1/2 top-4 z-30 flex max-w-md -translate-x-1/2 items-center gap-2 rounded-xl border border-amber-400/60 bg-amber-50/95 px-3 py-2 text-xs font-medium text-amber-900 shadow-lg backdrop-blur-md dark:border-amber-500/40 dark:bg-amber-950/90 dark:text-amber-100"
+                    >
+                        <span className="min-w-0 flex-1 truncate">{studioInlineNotice}</span>
+                        <button
+                            type="button"
+                            onClick={() => setStudioInlineNotice(null)}
+                            className="rounded px-1.5 py-0.5 text-[10px] font-bold hover:bg-amber-200/70 dark:hover:bg-amber-800/60"
+                            aria-label="Dismiss"
+                        >
+                            x
+                        </button>
+                    </div>
+                ) : null}
 
                 {/* EVENT SURFACE */}
                 <div
@@ -2715,7 +3633,11 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                                 data-testid={`editor-layer-canvas-img-${layer.id}`}
                                                 src={layer.imageUrl}
                                                 alt={layer.label}
-                                                className="absolute inset-0 h-full w-full object-contain"
+                                                style={{
+                                                    opacity: layer.opacity ?? 1,
+                                                    transform: `translate(${layer.x ?? 0}px, ${layer.y ?? 0}px) rotate(${layer.rotation ?? 0}deg) scale(${layer.scale ?? 1})`,
+                                                }}
+                                                className="absolute inset-0 h-full w-full origin-center object-contain"
                                             />
                                         ) : null,
                                     )
@@ -2750,6 +3672,14 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                             : revolveTransform.pitch}
                                         °
                                     </span>
+                                    {hasNeuralDepth ? (
+                                        <span
+                                            data-testid="editor-revolve-neural-depth-badge"
+                                            className="ml-1 rounded bg-emerald-500/25 px-1.5 py-0.5 text-[10px] font-bold text-emerald-200"
+                                        >
+                                            {t('nb3RevolveNeuralDepthBadge')}
+                                        </span>
+                                    ) : null}
                                 </div>
                             </div>
                         ) : (
@@ -2788,6 +3718,36 @@ const ImageEditor: React.FC<ImageEditorProps> = ({
                                         <div className="w-0.5 h-3.5 bg-blue-500/80" />
                                     </div>
                                 </div>
+
+                                {/* 8-way Asymmetric Outpaint Frame Drag Handles */}
+                                {(['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'] as const).map((dir) => {
+                                    const posClass =
+                                        dir === 'n'
+                                            ? 'left-1/2 top-0 -translate-x-1/2 -translate-y-1/2 h-3 w-12 cursor-ns-resize'
+                                            : dir === 's'
+                                              ? 'left-1/2 bottom-0 -translate-x-1/2 translate-y-1/2 h-3 w-12 cursor-ns-resize'
+                                              : dir === 'e'
+                                                ? 'right-0 top-1/2 translate-x-1/2 -translate-y-1/2 h-12 w-3 cursor-ew-resize'
+                                                : dir === 'w'
+                                                  ? 'left-0 top-1/2 -translate-x-1/2 -translate-y-1/2 h-12 w-3 cursor-ew-resize'
+                                                  : dir === 'ne'
+                                                    ? 'right-0 top-0 translate-x-1/2 -translate-y-1/2 h-4 w-4 cursor-nesw-resize'
+                                                    : dir === 'nw'
+                                                      ? 'left-0 top-0 -translate-x-1/2 -translate-y-1/2 h-4 w-4 cursor-nwse-resize'
+                                                      : dir === 'se'
+                                                        ? 'right-0 bottom-0 translate-x-1/2 translate-y-1/2 h-4 w-4 cursor-nwse-resize'
+                                                        : 'left-0 bottom-0 -translate-x-1/2 translate-y-1/2 h-4 w-4 cursor-nesw-resize';
+                                    return (
+                                        <button
+                                            key={dir}
+                                            type="button"
+                                            data-testid={`editor-outpaint-handle-${dir}`}
+                                            aria-label={`Resize outpaint frame ${dir}`}
+                                            onPointerDown={(e) => handleOutpaintHandlePointerDown(dir, e)}
+                                            className={`pointer-events-auto absolute z-20 rounded-full border-2 border-amber-500 bg-white shadow-md transition-transform hover:scale-125 ${posClass}`}
+                                        />
+                                    );
+                                })}
                             </div>
                         )}
                     </div>

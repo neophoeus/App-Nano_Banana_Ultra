@@ -415,6 +415,7 @@ export function usePerformGeneration(options: UsePerformGenerationProps) {
             setExecutionMode(currentExecutionMode);
 
             const effectiveAspectRatio = editingInput ? targetRatio : targetRatio || aspectRatio;
+            const allCommittedHistoryItems: GeneratedImageType[] = [];
 
             setDisplaySettings({
                 prompt: finalPrompt,
@@ -791,6 +792,7 @@ export function usePerformGeneration(options: UsePerformGenerationProps) {
                     }
 
                     const orderedHistoryItems = sortBatchHistoryItemsByVisualOrder(batchHistoryItems);
+                    allCommittedHistoryItems.push(...orderedHistoryItems);
 
                     completedSessionIds.add(roundBatchSessionId);
                     onBatchPreviewComplete?.({
@@ -853,6 +855,7 @@ export function usePerformGeneration(options: UsePerformGenerationProps) {
                     setBatchProgress({ completed: 0, total: 0 });
                 }
             }
+            return allCommittedHistoryItems;
         },
         [
             abortControllerRef,

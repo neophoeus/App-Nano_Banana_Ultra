@@ -1118,6 +1118,13 @@ export function useWorkspaceOrchestrator() {
         clearAssetRoles(['stage-source']);
     }, [clearAssetRoles]);
 
+    const performGenerationForActions = useCallback(
+        async (...args: Parameters<typeof performGeneration>) => {
+            await performGeneration(...args);
+        },
+        [performGeneration],
+    );
+
     const { handleGenerate, handleFollowUpGenerate, handleCancelGeneration } = useWorkspaceGenerationActions({
         abortControllerRef,
         setIsCancelFinalizing,
@@ -1137,7 +1144,7 @@ export function useWorkspaceOrchestrator() {
         clearPendingProvenanceContext,
         primePendingProvenanceContinuation,
         resetSelectedOutputState,
-        performGeneration,
+        performGeneration: performGenerationForActions,
         onPrepareGenerate: handlePrepareGenerate,
         addLog,
         showNotification,

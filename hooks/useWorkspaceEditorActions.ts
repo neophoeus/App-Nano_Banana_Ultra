@@ -1,4 +1,4 @@
-import { ChangeEvent, Dispatch, MutableRefObject, SetStateAction, useCallback } from 'react';
+import { ChangeEvent, Dispatch, MutableRefObject, SetStateAction, useCallback, useRef } from 'react';
 import type { PickerSheet } from '../components/WorkspacePickerSheet';
 import { ASPECT_RATIOS, MODEL_CAPABILITIES } from '../constants';
 import {
@@ -22,6 +22,7 @@ import {
     ImageStyle,
     Nb3StudioRequestPayload,
     OutputFormat,
+    ResultImagePart,
     StageAsset,
     StageErrorState,
     ThinkingLevel,
@@ -47,6 +48,7 @@ export type EditorContextSnapshot = {
     editorPreparedSource?: Pick<PreparedImageAsset, 'width' | 'height' | 'wasResized'>;
     sourceHistoryId?: string | null;
     sourceLineageAction?: ContinuationLineageAction | null;
+    nb3InteractionId?: string | null;
 };
 
 type GenerationSourceOverride = {
@@ -133,7 +135,7 @@ type UseWorkspaceEditorActionsArgs = {
         extraVideoInput?: string,
         extraVideoMimeType?: string,
         nb3StudioRequest?: Nb3StudioRequestPayload,
-    ) => Promise<void> | void;
+    ) => Promise<GeneratedImage[] | void> | GeneratedImage[] | void;
     queueBatchJobFromEditor: (submission: {
         prompt: string;
         editingInput: string;
@@ -196,6 +198,7 @@ export function useWorkspaceEditorActions({
     performGeneration,
     queueBatchJobFromEditor,
 }: UseWorkspaceEditorActionsArgs) {
+    const editorSessionTokenRef = useRef(0);
     const resolveEditorSourceOverride = useCallback(
         (entrySource: 'stage' | 'upload'): GenerationSourceOverride => {
             if (entrySource === 'upload') {
@@ -226,6 +229,7 @@ export function useWorkspaceEditorActions({
 
     const closeEditor = useCallback(
         (options?: { discardSharedContext?: boolean }) => {
+            editorSessionTokenRef.current += 1;
             const shouldRestoreSharedContext = options?.discardSharedContext ?? true;
 
             if (shouldRestoreSharedContext && editorContextSnapshot) {
@@ -255,6 +259,7 @@ export function useWorkspaceEditorActions({
                 entrySource?: 'stage' | 'upload';
             },
         ) => {
+            editorSessionTokenRef.current += 1;
             let editorInitialRatio = aspectRatio;
             let editorInitialSize = imageSize;
             const entrySource = options?.entrySource ?? 'stage';
@@ -351,6 +356,7 @@ export function useWorkspaceEditorActions({
                 editorPreparedSource: preparedSource,
                 sourceHistoryId: sourceOverride.sourceHistoryId,
                 sourceLineageAction: sourceOverride.sourceLineageAction,
+                nb3InteractionId: null,
             });
             setEditorMode('inpaint');
             setEditorRetouchLockedRatio(editorInitialRatio);
@@ -512,6 +518,7 @@ export function useWorkspaceEditorActions({
     }, [getActiveImageUrl, openEditorWithSource, uploadInputRef]);
 
     const returnToWorkspaceFromEditor = useCallback(() => {
+        editorSessionTokenRef.current += 1;
         setActivePickerSheet(null);
         setIsEditing(false);
         setEditingImageSource(null);
@@ -543,6 +550,88 @@ export function useWorkspaceEditorActions({
             primePendingProvenanceContinuation(provenanceSourceHistoryId, {
                 useExplicitSource: Boolean(sourceOverride),
             });
+            const keepEditorOpen = nb3StudioRequest?.keepEditorOpen === true;
+            if (keepEditorOpen && nb3StudioRequest !== undefined) {
+                const sessionToken = editorSessionTokenRef.current;
+                void (async () => {
+                    try {
+                        const committedItems = await Promise.resolve(
+                            performGeneration(
+                                editPrompt,
+                                targetRatio,
+                                editSize,
+                                'None',
+                                imageModel,
+                                imageBase64,
+                                editBatchSize,
+                                undefined,
+                                mode,
+                                extraObjectImages,
+                                extraCharacterImages,
+                                sourceOverride,
+                                sourceImageInput,
+                                undefined,
+                                undefined,
+                                undefined,
+                                nb3StudioRequest,
+                            ),
+                        );
+                        if (editorSessionTokenRef.current !== sessionToken) {
+                            return;
+                        }
+                        const committed = Array.isArray(committedItems)
+                            ? committedItems.find((item) => item && item.status === 'success')
+                            : undefined;
+                        if (committed) {
+                            const primaryImagePart = committed.resultParts?.find(
+                                (part): part is ResultImagePart =>
+                                    part.kind === 'output-image' && Boolean(part.imageUrl),
+                            );
+                            const nextSourceUrl = primaryImagePart?.imageUrl || committed.url;
+                            const nextInteractionId =
+                                typeof committed.sessionHints?.nb3InteractionId === 'string' &&
+                                committed.sessionHints.nb3InteractionId.trim()
+                                    ? committed.sessionHints.nb3InteractionId.trim()
+                                    : null;
+                            const rawActualOutput = committed.metadata?.actualOutput;
+                            const actualOutput =
+                                rawActualOutput && typeof rawActualOutput === 'object'
+                                    ? (rawActualOutput as { width?: unknown; height?: unknown })
+                                    : null;
+                            const nextPreparedSource =
+                                actualOutput &&
+                                typeof actualOutput.width === 'number' &&
+                                actualOutput.width > 0 &&
+                                typeof actualOutput.height === 'number' &&
+                                actualOutput.height > 0
+                                    ? {
+                                          width: actualOutput.width,
+                                          height: actualOutput.height,
+                                          wasResized: false,
+                                      }
+                                    : undefined;
+
+                            if (nextSourceUrl) {
+                                setEditingImageSource(nextSourceUrl);
+                            }
+                            setEditorContextSnapshot((prev) =>
+                                prev
+                                    ? {
+                                          ...prev,
+                                          sourceHistoryId: committed.id,
+                                          nb3InteractionId: nextInteractionId,
+                                          ...(nextPreparedSource ? { editorPreparedSource: nextPreparedSource } : {}),
+                                      }
+                                    : prev,
+                            );
+                        }
+                    } catch (err) {
+                        console.error('Failed to continue studio edit session:', err);
+                    }
+                })();
+                return;
+            }
+
             returnToWorkspaceFromEditor();
             if (nb3StudioRequest !== undefined) {
                 performGeneration(
@@ -589,6 +678,8 @@ export function useWorkspaceEditorActions({
             performGeneration,
             primePendingProvenanceContinuation,
             returnToWorkspaceFromEditor,
+            setEditingImageSource,
+            setEditorContextSnapshot,
         ],
     );
 

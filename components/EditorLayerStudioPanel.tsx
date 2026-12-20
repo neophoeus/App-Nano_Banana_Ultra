@@ -1,6 +1,7 @@
 import React from 'react';
 import type { EditorLayerItem, Nb3TextEditSpec } from '../types';
 import { normalizeHexColorCode } from '../utils/creativeDirectives';
+import { EditorSvgInspectorPanel } from './EditorSvgInspectorPanel';
 
 const FONT_PRESETS = ['Inter', 'Playfair Display', 'Bebas Neue', 'Space Grotesk', 'Noto Sans'] as const;
 
@@ -208,6 +209,12 @@ interface EditorLayerStudioPanelProps {
     selectedLayerId: string | null;
     onSelectLayer: (layerId: string) => void;
     onToggleLayerVisibility: (layerId: string) => void;
+    onMoveLayer?: (layerId: string, direction: 'up' | 'down') => void;
+    onDeleteLayer?: (layerId: string) => void;
+    onUpdateLayer?: (layerId: string, patch: Partial<EditorLayerItem>) => void;
+    onResetLayerTransform?: (layerId: string) => void;
+    onFlattenLayers?: () => void;
+    onHarmonizeLayers?: () => void;
     onEditLayerInRetouch: (layer: EditorLayerItem) => void;
     showCheckerboard: boolean;
     onToggleCheckerboard: () => void;
@@ -230,6 +237,12 @@ export const EditorLayerStudioPanel: React.FC<EditorLayerStudioPanelProps> = ({
     selectedLayerId,
     onSelectLayer,
     onToggleLayerVisibility,
+    onMoveLayer,
+    onDeleteLayer,
+    onUpdateLayer,
+    onResetLayerTransform,
+    onFlattenLayers,
+    onHarmonizeLayers,
     onEditLayerInRetouch,
     showCheckerboard,
     onToggleCheckerboard,
@@ -239,6 +252,7 @@ export const EditorLayerStudioPanel: React.FC<EditorLayerStudioPanelProps> = ({
     t,
 }) => {
     const selectedLayer = layers.find((layer) => layer.id === selectedLayerId) || layers[0] || null;
+    const isSelectedSvg = selectedLayer?.mimeType.toLowerCase() === 'image/svg+xml';
 
     return (
         <aside
@@ -326,62 +340,110 @@ export const EditorLayerStudioPanel: React.FC<EditorLayerStudioPanelProps> = ({
                                     </div>
                                 </button>
 
-                                <button
-                                    type="button"
-                                    data-testid={`editor-layer-toggle-${layer.id}`}
-                                    aria-label={layer.visible ? t('nb3LayersHideLayer') : t('nb3LayersShowLayer')}
-                                    aria-pressed={layer.visible}
-                                    onClick={() => onToggleLayerVisibility(layer.id)}
-                                    className={`rounded-lg p-1.5 transition-colors ${
-                                        layer.visible
-                                            ? 'text-amber-600 hover:bg-amber-100 dark:text-amber-400 dark:hover:bg-amber-900/40'
-                                            : 'text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'
-                                    }`}
-                                >
-                                    {layer.visible ? (
-                                        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                                            <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
-                                            <circle cx="12" cy="12" r="3" />
-                                        </svg>
-                                    ) : (
-                                        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                                            <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
-                                            <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
-                                            <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
-                                            <line x1="2" x2="22" y1="2" y2="22" />
-                                        </svg>
-                                    )}
-                                </button>
+                                <div className="flex shrink-0 items-center gap-0.5">
+                                    {onMoveLayer ? (
+                                        <>
+                                            <button
+                                                type="button"
+                                                data-testid={`editor-layer-up-${layer.id}`}
+                                                aria-label={t('nb3LayersMoveUp')}
+                                                title={t('nb3LayersMoveUp')}
+                                                disabled={index === layers.length - 1}
+                                                onClick={() => onMoveLayer(layer.id, 'up')}
+                                                className="rounded-md p-1 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900 disabled:opacity-30 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white"
+                                            >
+                                                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                                                    <path strokeLinecap="round" strokeLinejoin="round" d="m18 15-6-6-6 6" />
+                                                </svg>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                data-testid={`editor-layer-down-${layer.id}`}
+                                                aria-label={t('nb3LayersMoveDown')}
+                                                title={t('nb3LayersMoveDown')}
+                                                disabled={index === 0}
+                                                onClick={() => onMoveLayer(layer.id, 'down')}
+                                                className="rounded-md p-1 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900 disabled:opacity-30 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white"
+                                            >
+                                                <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                                                    <path strokeLinecap="round" strokeLinejoin="round" d="m6 9 6 6 6-6" />
+                                                </svg>
+                                            </button>
+                                        </>
+                                    ) : null}
 
-                                {isSafeLayerDownloadHref(layer.imageUrl) ? (
-                                    <a
-                                        data-testid={`editor-layer-download-${layer.id}`}
-                                        href={layer.imageUrl}
-                                        download={`layer-${index + 1}.${ext}`}
-                                        title={t('nb3LayersDownload')}
-                                        aria-label={t('nb3LayersDownload')}
-                                        className="rounded-lg p-1.5 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white"
+                                    <button
+                                        type="button"
+                                        data-testid={`editor-layer-toggle-${layer.id}`}
+                                        aria-label={layer.visible ? t('nb3LayersHideLayer') : t('nb3LayersShowLayer')}
+                                        aria-pressed={layer.visible}
+                                        onClick={() => onToggleLayerVisibility(layer.id)}
+                                        className={`rounded-lg p-1 transition-colors ${
+                                            layer.visible
+                                                ? 'text-amber-600 hover:bg-amber-100 dark:text-amber-400 dark:hover:bg-amber-900/40'
+                                                : 'text-gray-400 hover:bg-gray-200 dark:hover:bg-gray-700'
+                                        }`}
                                     >
-                                        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                                            <polyline points="7 10 12 15 17 10" />
-                                            <line x1="12" x2="12" y1="15" y2="3" />
-                                        </svg>
-                                    </a>
-                                ) : (
-                                    <span
-                                        data-testid={`editor-layer-download-${layer.id}`}
-                                        aria-disabled="true"
-                                        title={t('nb3LayersDownload')}
-                                        className="cursor-not-allowed rounded-lg p-1.5 text-gray-300 dark:text-gray-600"
-                                    >
-                                        <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                                            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                                            <polyline points="7 10 12 15 17 10" />
-                                            <line x1="12" x2="12" y1="15" y2="3" />
-                                        </svg>
-                                    </span>
-                                )}
+                                        {layer.visible ? (
+                                            <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                                                <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z" />
+                                                <circle cx="12" cy="12" r="3" />
+                                            </svg>
+                                        ) : (
+                                            <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                                                <path d="M9.88 9.88a3 3 0 1 0 4.24 4.24" />
+                                                <path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68" />
+                                                <path d="M6.61 6.61A13.526 13.526 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61" />
+                                                <line x1="2" x2="22" y1="2" y2="22" />
+                                            </svg>
+                                        )}
+                                    </button>
+
+                                    {isSafeLayerDownloadHref(layer.imageUrl) ? (
+                                        <a
+                                            data-testid={`editor-layer-download-${layer.id}`}
+                                            href={layer.imageUrl}
+                                            download={`layer-${index + 1}.${ext}`}
+                                            title={t('nb3LayersDownload')}
+                                            aria-label={t('nb3LayersDownload')}
+                                            className="rounded-lg p-1 text-gray-500 transition-colors hover:bg-gray-200 hover:text-gray-900 dark:text-gray-400 dark:hover:bg-gray-700 dark:hover:text-white"
+                                        >
+                                            <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                                <polyline points="7 10 12 15 17 10" />
+                                                <line x1="12" x2="12" y1="15" y2="3" />
+                                            </svg>
+                                        </a>
+                                    ) : (
+                                        <span
+                                            data-testid={`editor-layer-download-${layer.id}`}
+                                            aria-disabled="true"
+                                            title={t('nb3LayersDownload')}
+                                            className="cursor-not-allowed rounded-lg p-1 text-gray-300 dark:text-gray-600"
+                                        >
+                                            <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                                <polyline points="7 10 12 15 17 10" />
+                                                <line x1="12" x2="12" y1="15" y2="3" />
+                                            </svg>
+                                        </span>
+                                    )}
+
+                                    {onDeleteLayer ? (
+                                        <button
+                                            type="button"
+                                            data-testid={`editor-layer-delete-${layer.id}`}
+                                            aria-label={t('nb3LayersDelete')}
+                                            title={t('nb3LayersDelete')}
+                                            onClick={() => onDeleteLayer(layer.id)}
+                                            className="rounded-md p-1 text-gray-400 transition-colors hover:bg-red-100 hover:text-red-600 dark:hover:bg-red-900/40 dark:hover:text-red-300"
+                                        >
+                                            <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                                                <path strokeLinecap="round" strokeLinejoin="round" d="M3 6h18M8 6V4h8v2M19 6l-1 14H6L5 6" />
+                                            </svg>
+                                        </button>
+                                    ) : null}
+                                </div>
                             </div>
                         );
                     })
@@ -389,18 +451,137 @@ export const EditorLayerStudioPanel: React.FC<EditorLayerStudioPanelProps> = ({
             </div>
 
             {selectedLayer ? (
-                <button
-                    type="button"
-                    data-testid={`editor-layer-retouch-${selectedLayer.id}`}
-                    disabled={isGenerating}
-                    onClick={() => onEditLayerInRetouch(selectedLayer)}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-[11px] font-bold text-amber-700 transition-colors hover:bg-amber-500/25 disabled:opacity-50 dark:text-amber-300"
-                >
-                    <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
-                        <path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
-                    </svg>
-                    <span>{t('nb3LayersEditInRetouch')}</span>
-                </button>
+                <div className="flex flex-col gap-2">
+                    {onUpdateLayer ? (
+                        <div className="flex flex-col gap-1.5 rounded-xl border border-gray-200 bg-white/60 p-2 text-[10px] dark:border-gray-700/80 dark:bg-gray-900/50">
+                            <div className="flex items-center justify-between">
+                                <span className="font-bold uppercase tracking-[0.14em] text-gray-500 dark:text-gray-400">
+                                    {t('nb3LayersTransformTitle')}
+                                </span>
+                                {onResetLayerTransform ? (
+                                    <button
+                                        type="button"
+                                        data-testid="editor-layer-reset-transform"
+                                        onClick={() => onResetLayerTransform(selectedLayer.id)}
+                                        className="font-semibold text-amber-600 hover:underline dark:text-amber-400"
+                                    >
+                                        {t('nb3LayersResetTransform')}
+                                    </button>
+                                ) : null}
+                            </div>
+                            <label className="flex items-center gap-2">
+                                <span className="w-14 shrink-0 text-gray-600 dark:text-gray-300">
+                                    {t('nb3LayersOpacity')}
+                                </span>
+                                <input
+                                    data-testid="editor-layer-opacity-slider"
+                                    type="range"
+                                    min={0}
+                                    max={100}
+                                    step={1}
+                                    value={Math.round((selectedLayer.opacity ?? 1) * 100)}
+                                    onChange={(e) =>
+                                        onUpdateLayer(selectedLayer.id, { opacity: Number(e.target.value) / 100 })
+                                    }
+                                    className="flex-1 accent-amber-500"
+                                />
+                                <span className="w-8 text-right font-mono">
+                                    {Math.round((selectedLayer.opacity ?? 1) * 100)}%
+                                </span>
+                            </label>
+                            <label className="flex items-center gap-2">
+                                <span className="w-14 shrink-0 text-gray-600 dark:text-gray-300">
+                                    {t('nb3LayersScale')}
+                                </span>
+                                <input
+                                    data-testid="editor-layer-scale-slider"
+                                    type="range"
+                                    min={0.25}
+                                    max={3}
+                                    step={0.05}
+                                    value={selectedLayer.scale ?? 1}
+                                    onChange={(e) => onUpdateLayer(selectedLayer.id, { scale: Number(e.target.value) })}
+                                    className="flex-1 accent-amber-500"
+                                />
+                                <span className="w-8 text-right font-mono">
+                                    {(selectedLayer.scale ?? 1).toFixed(2)}x
+                                </span>
+                            </label>
+                            <label className="flex items-center gap-2">
+                                <span className="w-14 shrink-0 text-gray-600 dark:text-gray-300">
+                                    {t('nb3LayersRotation')}
+                                </span>
+                                <input
+                                    data-testid="editor-layer-rotation-slider"
+                                    type="range"
+                                    min={-180}
+                                    max={180}
+                                    step={1}
+                                    value={Math.round(selectedLayer.rotation ?? 0)}
+                                    onChange={(e) =>
+                                        onUpdateLayer(selectedLayer.id, { rotation: Number(e.target.value) })
+                                    }
+                                    className="flex-1 accent-amber-500"
+                                />
+                                <span className="w-8 text-right font-mono">
+                                    {Math.round(selectedLayer.rotation ?? 0)}°
+                                </span>
+                            </label>
+                        </div>
+                    ) : null}
+
+                    {isSelectedSvg && onUpdateLayer ? (
+                        <EditorSvgInspectorPanel
+                            svgDataUrl={selectedLayer.imageUrl}
+                            layerLabel={selectedLayer.label}
+                            onChangeSvgDataUrl={(nextDataUrl) =>
+                                onUpdateLayer(selectedLayer.id, { imageUrl: nextDataUrl })
+                            }
+                            disabled={isGenerating}
+                            t={t}
+                        />
+                    ) : null}
+
+                    <button
+                        type="button"
+                        data-testid={`editor-layer-retouch-${selectedLayer.id}`}
+                        disabled={isGenerating}
+                        onClick={() => onEditLayerInRetouch(selectedLayer)}
+                        className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/15 px-3 py-2 text-[11px] font-bold text-amber-700 transition-colors hover:bg-amber-500/25 disabled:opacity-50 dark:text-amber-300"
+                    >
+                        <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" />
+                        </svg>
+                        <span>{t('nb3LayersEditInRetouch')}</span>
+                    </button>
+                </div>
+            ) : null}
+
+            {layers.length > 0 && (onFlattenLayers || onHarmonizeLayers) ? (
+                <div className="flex gap-1.5">
+                    {onFlattenLayers ? (
+                        <button
+                            type="button"
+                            data-testid="editor-layers-flatten-btn"
+                            disabled={isGenerating}
+                            onClick={onFlattenLayers}
+                            className="flex-1 rounded-xl border border-gray-300 bg-white/80 px-2.5 py-2 text-[11px] font-bold text-gray-800 transition-colors hover:border-amber-500 hover:bg-amber-50 disabled:opacity-45 dark:border-gray-700 dark:bg-gray-800/80 dark:text-gray-100"
+                        >
+                            {t('nb3LayersFlattenPng')}
+                        </button>
+                    ) : null}
+                    {onHarmonizeLayers ? (
+                        <button
+                            type="button"
+                            data-testid="editor-nb3-action-harmonize"
+                            disabled={isGenerating || !isNb3Model}
+                            onClick={onHarmonizeLayers}
+                            className="flex-1 rounded-xl border border-amber-500/40 bg-amber-500/15 px-2.5 py-2 text-[11px] font-bold text-amber-800 transition-colors hover:bg-amber-500/25 disabled:cursor-not-allowed disabled:opacity-45 dark:text-amber-200"
+                        >
+                            {t('nb3LayersHarmonize')}
+                        </button>
+                    ) : null}
+                </div>
             ) : null}
 
             <div className="border-t border-gray-200 pt-2.5 dark:border-gray-700/70">

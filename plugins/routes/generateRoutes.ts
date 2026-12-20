@@ -20,6 +20,7 @@ import {
 import {
     describeLiveProgressIneligibility,
     getLiveProgressCapabilityMatrix,
+    isNb3StudioStreamEligible,
     LiveProgressArtifactKind,
     LiveProgressCapabilityCell,
     LiveProgressExecutionMode,
@@ -55,7 +56,12 @@ import {
     type ImageDimensions,
 } from '../utils/imageDimensions';
 import { buildGenerateParts, normalizeReferenceImages, resolveInlineImageInput } from '../utils/imageReferences';
-import { executeNb3StudioInteraction, validateNb3StudioRequest } from '../utils/nb3Interactions';
+import {
+    executeNb3StudioInteraction,
+    executeNb3StudioInteractionStream,
+    validateNb3StudioRequest,
+} from '../utils/nb3Interactions';
+import { executeNb3ObjectSegmentation } from '../utils/nb3Segmentation';
 import { PROMPT_TOOL_PRIMARY_MODEL, identifyBlockKeywords } from '../utils/promptHelpers';
 import { buildImageRequestConfig, validateCapabilityRequest } from '../utils/requestConfig';
 
@@ -1362,6 +1368,12 @@ export function registerGenerateRoutes(server: any, { getAIClient, resolvedDir }
                         undefined,
                         studioResult.rawResponseForUsage,
                     );
+                    if (studioResult.interactionId) {
+                        payload.sessionHints = {
+                            ...(payload.sessionHints || {}),
+                            nb3InteractionId: studioResult.interactionId,
+                        };
+                    }
                     if (!requestAbortState.isWritable()) {
                         return;
                     }
@@ -1546,6 +1558,9 @@ export function registerGenerateRoutes(server: any, { getAIClient, resolvedDir }
         let sessionId = crypto.randomUUID();
         let liveState = createLiveProgressAccumulatorState();
         let transportOpened = false;
+        let isNb3StudioStream = false;
+        let nb3StreamedPartCount = 0;
+        let nb3FirstStreamPartKind: LiveProgressArtifactKind | null = null;
         let lastChunk: any = null;
         let lastGroundingChunk: any = null;
 
@@ -1578,18 +1593,163 @@ export function registerGenerateRoutes(server: any, { getAIClient, resolvedDir }
             }
 
             if (body.nb3StudioRequest) {
-                sendJson(
-                    res,
-                    400,
-                    {
-                        error: 'Nano Banana 3 Studio tasks must use /api/images/generate instead of /api/images/generate-stream.',
+                const studioValidationError = validateNb3StudioRequest(validated.model, body, resolvedDir);
+                if (studioValidationError) {
+                    sendJson(
+                        res,
+                        studioValidationError.status,
+                        { error: studioValidationError.error },
+                        {
+                            requestContext,
+                            summary: studioValidationError.error,
+                            details: { source: 'generation', model: validated.model, task: body.nb3StudioRequest.task },
+                        },
+                    );
+                    return;
+                }
+
+                if (
+                    !isNb3StudioStreamEligible({
+                        model: validated.model as ImageModel,
+                        task: body.nb3StudioRequest.task,
+                        includeThoughts: Boolean(body.includeThoughts),
+                        batchSize: 1,
+                    })
+                ) {
+                    const ineligibleMsg =
+                        'Selected Nano Banana 3 Studio task or thinking configuration is not eligible for streaming; use /api/images/generate.';
+                    sendJson(
+                        res,
+                        400,
+                        { error: ineligibleMsg },
+                        {
+                            requestContext,
+                            summary: ineligibleMsg,
+                            details: { source: 'generation', model: validated.model, task: body.nb3StudioRequest.task },
+                        },
+                    );
+                    return;
+                }
+
+                const ai = getAIClient(buildGenerationClientOptions(validated.model, body, validated.videoInput));
+                if (!requestAbortState.isWritable()) {
+                    return;
+                }
+
+                isNb3StudioStream = true;
+                startNdjsonStream(res, 200, {
+                    requestContext,
+                    summary: 'NB3 Studio stream opened',
+                    details: {
+                        source: 'generation',
+                        model: validated.model,
+                        task: body.nb3StudioRequest.task,
+                        sessionId,
                     },
-                    {
-                        requestContext,
-                        summary: 'NB3 Studio tasks unsupported on stream route',
-                        details: { source: 'generation', model: validated.model },
+                });
+                transportOpened = true;
+                writeNdjsonEvent<StreamStartEvent>(res, {
+                    type: 'start',
+                    sessionId,
+                });
+
+                const studioResult = await executeNb3StudioInteractionStream({
+                    ai,
+                    body,
+                    resolvedDir,
+                    abortSignal: requestAbortState.signal,
+                    onPart: (part) => {
+                        if (!requestAbortState.isWritable()) {
+                            return;
+                        }
+                        nb3StreamedPartCount += 1;
+                        if (!nb3FirstStreamPartKind && (part.kind === 'thought-text' || part.kind === 'output-text')) {
+                            nb3FirstStreamPartKind = part.kind;
+                        }
+                        writeNdjsonEvent<StreamResultPartEvent>(res, {
+                            type: 'result-part',
+                            sessionId,
+                            part,
+                        });
                     },
+                });
+
+                const studioPrepared: PreparedGenerateRequest = {
+                    model: validated.model,
+                    requestConfig: {},
+                    resolvedResponseModalities: studioResult.resolvedResponseModalities,
+                    groundingMode: 'off',
+                    effectiveThinkingLevel: studioResult.effectiveThinkingLevel,
+                    shouldIncludeThoughts: studioResult.shouldIncludeThoughts,
+                    parts: [],
+                    conversationHistory: [],
+                    useOfficialConversation: false,
+                    optimizationMode: normalizeOptimizationMode(body.optimizationMode),
+                };
+
+                const studioSummary = summarizeLiveProgressTruthfulness({
+                    transportOpened,
+                    orderingStable: true,
+                    preCompletionArtifactCount: studioResult.streamedPartCount,
+                    firstPreCompletionArtifactKind: nb3FirstStreamPartKind,
+                    thoughtSignatureObserved: Boolean(studioResult.extracted.thoughtSignaturePresent),
+                    finalRenderArrived: Boolean(studioResult.extracted.imageUrl),
+                });
+
+                if (studioResult.extracted.imageUrl) {
+                    const emptyGrounding = extractGroundingDetails({});
+                    const payload = buildGeneratedResponsePayload(
+                        validated.model,
+                        body,
+                        studioPrepared,
+                        studioResult.extracted,
+                        emptyGrounding,
+                        studioSummary,
+                        studioResult.rawResponseForUsage,
+                    );
+                    if (studioResult.interactionId) {
+                        payload.sessionHints = {
+                            ...(payload.sessionHints || {}),
+                            nb3InteractionId: studioResult.interactionId,
+                        };
+                    }
+                    if (!requestAbortState.isWritable()) {
+                        return;
+                    }
+                    writeNdjsonEvent<StreamCompleteEvent>(res, {
+                        type: 'complete',
+                        sessionId,
+                        response: payload,
+                        summary: studioSummary,
+                    });
+                    if (requestAbortState.isWritable()) {
+                        res.end();
+                    }
+                    return;
+                }
+
+                const failureResponse = await buildFailureResponse(
+                    resolveSafetyAnalyzerClient(getAIClient, ai, body.optimizationMode),
+                    '/api/images/generate-stream',
+                    String(body.prompt || ''),
+                    validated.model,
+                    studioPrepared,
+                    studioResult.extracted,
+                    requestContext,
                 );
+                if (!requestAbortState.isWritable()) {
+                    return;
+                }
+                writeNdjsonEvent<StreamFailureEvent>(res, {
+                    type: 'failure',
+                    sessionId,
+                    error: failureResponse.error,
+                    failure: failureResponse.failure,
+                    summary: studioSummary,
+                });
+                if (requestAbortState.isWritable()) {
+                    res.end();
+                }
                 return;
             }
 
@@ -1791,7 +1951,16 @@ export function registerGenerateRoutes(server: any, { getAIClient, resolvedDir }
             }
 
             if (res.headersSent) {
-                const summary = buildStreamTruthSummary(liveState, false, transportOpened);
+                const summary = isNb3StudioStream
+                    ? summarizeLiveProgressTruthfulness({
+                          transportOpened,
+                          orderingStable: true,
+                          preCompletionArtifactCount: nb3StreamedPartCount,
+                          firstPreCompletionArtifactKind: nb3FirstStreamPartKind,
+                          thoughtSignatureObserved: false,
+                          finalRenderArrived: false,
+                      })
+                    : buildStreamTruthSummary(liveState, false, transportOpened);
                 logApiError(
                     '/api/images/generate-stream',
                     error,
@@ -1834,6 +2003,157 @@ export function registerGenerateRoutes(server: any, { getAIClient, resolvedDir }
                     source: 'generation',
                     sessionId,
                 },
+            });
+        } finally {
+            requestAbortState.cleanup();
+        }
+    });
+
+    server.use('/api/images/segment', async (req: any, res: any) => {
+        const requestContext = createApiRequestContext(req, '/api/images/segment');
+        const requestAbortState = createRequestAbortState(req, res);
+
+        if (req.method !== 'POST') {
+            sendJson(res, 405, { error: 'Method not allowed' }, { requestContext, summary: 'Method not allowed' });
+            return;
+        }
+
+        try {
+            const body = await readJsonBody<{
+                imageDataUrl?: string;
+                point?: { x: number; y: number } | null;
+                query?: string | null;
+                optimizationMode?: OptimizationMode;
+            }>(req);
+
+            const result = await executeNb3ObjectSegmentation({
+                getAIClient,
+                imageDataUrl: body.imageDataUrl ?? '',
+                point: body.point ?? null,
+                query: body.query ?? null,
+                optimizationMode: body.optimizationMode,
+                resolvedDir,
+                abortSignal: requestAbortState.signal,
+            });
+            if (!requestAbortState.isWritable()) {
+                return;
+            }
+            sendJson(res, 200, result, {
+                requestContext,
+                summary: `Segmented ${result.objects.length} object(s)`,
+            });
+        } catch (error: unknown) {
+            if (isAbortLikeError(error) || requestAbortState.isDisconnected()) {
+                return;
+            }
+            const errStatus =
+                error && typeof error === 'object' ? (error as { status?: unknown }).status : undefined;
+            const errMsg =
+                error instanceof Error && error.message.trim().length > 0
+                    ? error.message
+                    : 'Invalid segmentation request.';
+            if (errStatus === 400) {
+                sendJson(
+                    res,
+                    400,
+                    { error: errMsg },
+                    { requestContext, summary: errMsg },
+                );
+                return;
+            }
+            sendClassifiedApiError(res, '/api/images/segment', error, 'Object segmentation failed', {
+                defaultStatus: 502,
+                requestContext,
+            });
+        } finally {
+            requestAbortState.cleanup();
+        }
+    });
+
+    server.use('/api/images/nb3-perception', async (req: any, res: any) => {
+        const requestContext = createApiRequestContext(req, '/api/images/nb3-perception');
+        const requestAbortState = createRequestAbortState(req, res);
+
+        if (req.method !== 'POST') {
+            sendJson(res, 405, { error: 'Method not allowed' }, { requestContext, summary: 'Method not allowed' });
+            return;
+        }
+
+        try {
+            const body = await readJsonBody<{
+                imageDataUrl?: string;
+                mode?: 'depth' | 'normals';
+                model?: string;
+            }>(req);
+
+            const model = typeof body.model === 'string' && body.model.trim() ? body.model.trim() : 'gemini-nano-banana-3';
+            if (body.mode !== undefined && body.mode !== 'depth' && body.mode !== 'normals') {
+                const modeError = 'dense_perception perceptionMode must be "depth" or "normals".';
+                sendJson(res, 400, { error: modeError }, { requestContext, summary: modeError });
+                return;
+            }
+            const perceptionMode: 'depth' | 'normals' = body.mode === 'normals' ? 'normals' : 'depth';
+            const nb3Body: ImageGenerateBody = {
+                model,
+                prompt: '',
+                nb3StudioRequest: {
+                    task: 'dense_perception',
+                    baseImageInput: typeof body.imageDataUrl === 'string' ? body.imageDataUrl : '',
+                    perceptionMode,
+                },
+            };
+
+            const validationError = validateNb3StudioRequest(model, nb3Body, resolvedDir);
+            if (validationError) {
+                sendJson(
+                    res,
+                    validationError.status,
+                    { error: validationError.error },
+                    { requestContext, summary: validationError.error },
+                );
+                return;
+            }
+
+            const ai = getAIClient({ model });
+            const studioResult = await executeNb3StudioInteraction({
+                ai,
+                body: nb3Body,
+                resolvedDir,
+                abortSignal: requestAbortState.signal,
+            });
+            if (!requestAbortState.isWritable()) {
+                return;
+            }
+            if (!studioResult.extracted.imageUrl) {
+                sendJson(
+                    res,
+                    502,
+                    { error: 'NB3 perception returned no image map.' },
+                    { requestContext, summary: 'No perception map image returned' },
+                );
+                return;
+            }
+            sendJson(
+                res,
+                200,
+                {
+                    imageUrl: studioResult.extracted.imageUrl,
+                    mimeType: studioResult.extracted.imageMimeType || 'image/png',
+                    mode: perceptionMode,
+                    interactionId: studioResult.interactionId,
+                },
+                {
+                    requestContext,
+                    summary: `NB3 ${perceptionMode} perception map generated`,
+                },
+            );
+        } catch (error: unknown) {
+            if (isAbortLikeError(error) || requestAbortState.isDisconnected()) {
+                return;
+            }
+            sendClassifiedApiError(res, '/api/images/nb3-perception', error, 'NB3 perception failed', {
+                defaultStatus: 502,
+                requestContext,
             });
         } finally {
             requestAbortState.cleanup();

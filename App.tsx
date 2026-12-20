@@ -314,14 +314,18 @@ const App: React.FC = () => {
     });
 
     const editorInitialLayers = useMemo<EditorLayerItem[] | undefined>(() => {
-        const parts = currentViewedCompletedHistoryItem?.resultParts;
+        const snapshotSourceItem = editorContextSnapshot?.sourceHistoryId
+            ? history.find((item) => item.id === editorContextSnapshot.sourceHistoryId)
+            : undefined;
+        const activeLayerSourceItem = snapshotSourceItem ?? currentViewedCompletedHistoryItem;
+        const parts = activeLayerSourceItem?.resultParts;
         if (!parts || parts.length === 0) {
             return undefined;
         }
         const matchesActiveSource =
-            (Boolean(currentViewedCompletedHistoryItem?.id) &&
-                editorContextSnapshot?.sourceHistoryId === currentViewedCompletedHistoryItem?.id) ||
-            editingImageSource === currentViewedCompletedHistoryItem?.url ||
+            (Boolean(activeLayerSourceItem?.id) &&
+                editorContextSnapshot?.sourceHistoryId === activeLayerSourceItem?.id) ||
+            editingImageSource === activeLayerSourceItem?.url ||
             editingImageSource === generatedImageUrls[selectedImageIndex];
         if (!matchesActiveSource) {
             return undefined;
@@ -344,6 +348,7 @@ const App: React.FC = () => {
         editorContextSnapshot?.sourceHistoryId,
         editingImageSource,
         generatedImageUrls,
+        history,
         selectedImageIndex,
         t,
     ]);
@@ -668,6 +673,7 @@ const App: React.FC = () => {
                                         onErrorClear={() => setError(null)}
                                         imageModel={imageModel}
                                         initialLayers={editorInitialLayers}
+                                        initialNb3InteractionId={editorContextSnapshot?.nb3InteractionId ?? null}
                                         leftDockTopOffset={
                                             surfaceSharedControlsBottom === null
                                                 ? null

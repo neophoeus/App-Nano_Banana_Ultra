@@ -17,6 +17,22 @@ const normalizeModeValue = (mode?: string | null): string => mode?.trim().toLowe
 const includesAny = (value: string, candidates: string[]): boolean =>
     candidates.some((candidate) => value.includes(candidate));
 
+export type CanonicalEditorMode =
+    | 'Magic Erase'
+    | 'Object Reposition'
+    | 'Layer Harmonize'
+    | 'Revolve Hard Mask';
+
+export const normalizeEditorModeLabel = (mode?: string | null): CanonicalEditorMode | string => {
+    const raw = mode?.trim() || '';
+    const lower = raw.toLowerCase();
+    if (lower === 'magic erase' || lower === 'magic-erase') return 'Magic Erase';
+    if (lower === 'object reposition' || lower === 'object-reposition') return 'Object Reposition';
+    if (lower === 'layer harmonize' || lower === 'layer-harmonize') return 'Layer Harmonize';
+    if (lower === 'revolve hard mask' || lower === 'revolve-hard-mask') return 'Revolve Hard Mask';
+    return raw;
+};
+
 export const normalizeGenerationModeKind = (mode?: string | null): GenerationModeKind => {
     const normalizedMode = normalizeModeValue(mode);
 
@@ -56,7 +72,19 @@ export const normalizeGenerationModeKind = (mode?: string | null): GenerationMod
         return 'svg-layering';
     }
 
-    if (includesAny(normalizedMode, ['inpaint', 'inpainting', 'retouch'])) {
+    if (
+        includesAny(normalizedMode, [
+            'inpaint',
+            'inpainting',
+            'retouch',
+            'magic erase',
+            'magic-erase',
+            'object reposition',
+            'object-reposition',
+            'layer harmonize',
+            'layer-harmonize',
+        ])
+    ) {
         return 'retouch';
     }
 
@@ -64,7 +92,18 @@ export const normalizeGenerationModeKind = (mode?: string | null): GenerationMod
         return 'reframe';
     }
 
-    if (includesAny(normalizedMode, ['revolve', 'orbit', '3d', 'novel-view', 'camera-angle', 'gaussian'])) {
+    if (
+        includesAny(normalizedMode, [
+            'revolve',
+            'orbit',
+            '3d',
+            'novel-view',
+            'camera-angle',
+            'gaussian',
+            'revolve hard mask',
+            'revolve-hard-mask',
+        ])
+    ) {
         return 'revolve';
     }
 

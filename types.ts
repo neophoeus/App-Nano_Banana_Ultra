@@ -20,7 +20,8 @@ export type Nb3StudioTask =
     | 'upscale'
     | 'layer_decomposition'
     | 'transparent_cutout'
-    | 'svg_layering';
+    | 'svg_layering'
+    | 'dense_perception';
 
 export interface Nb3TextEditSpec {
     targetText: string;
@@ -35,6 +36,10 @@ export interface Nb3StudioRequestPayload {
     baseImageInput?: string;
     maskImageInput?: string;
     textEdit?: Nb3TextEditSpec | null;
+    previousInteractionId?: string | null;
+    keepEditorOpen?: boolean;
+    perceptionMode?: 'depth' | 'normals';
+    maskDilationPx?: number;
 }
 
 export interface EditorLayerItem {
@@ -43,6 +48,11 @@ export interface EditorLayerItem {
     imageUrl: string;
     mimeType: string;
     visible: boolean;
+    opacity?: number;
+    x?: number;
+    y?: number;
+    scale?: number;
+    rotation?: number;
 }
 export type ImageSize = '512' | '512px' | '1K' | '2K' | '4K' | '8K';
 

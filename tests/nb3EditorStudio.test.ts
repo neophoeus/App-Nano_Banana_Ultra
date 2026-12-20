@@ -2,10 +2,15 @@
 
 import { describe, expect, it, vi } from 'vitest';
 import {
+    applyAsymmetricOutpaintHandleDrag,
     buildLocalizedTextEditPrompt,
     canDirectUpscaleTo8K,
+    dilateBinaryMaskRgba,
     exportBinaryMaskDataUrl,
+    exportFlattenedLayersDataUrl,
+    exportMovedSelectionHardMaskPair,
     exportOutpaintHardMaskPair,
+    exportRevolveHardMaskPair,
     hasActiveMaskShapes,
     normalizeSelectionRect,
     renderMaskShapesToCompositeCanvas,
@@ -359,6 +364,296 @@ describe('nb3EditorStudio helpers', () => {
             const unescapedTarget = match![2].replace(/\\"/g, '"').replace(/\\\\/g, '\\');
             expect(unescapedOrig.length).toBeLessThanOrEqual(240);
             expect(unescapedTarget.length).toBeLessThanOrEqual(240);
+        });
+    });
+
+    describe('NB3 Full Bundle helpers (lasso, dilation, invert, move, flatten, revolve, outpaint handles)', () => {
+        it('validates and renders lasso polygons including draftLassoPoints', () => {
+            expect(hasActiveMaskShapes([{ kind: 'lasso', points: [{ x: 0, y: 0 }, { x: 10, y: 0 }], color: '#ff3232' }])).toBe(false);
+            const lasso: MaskShape = {
+                kind: 'lasso',
+                points: [
+                    { x: 0, y: 0 },
+                    { x: 40, y: 0 },
+                    { x: 20, y: 40 },
+                ],
+                color: '#ff3232',
+            };
+            expect(hasActiveMaskShapes([lasso])).toBe(true);
+
+            const mock = createMockCanvasContext();
+            const closePath = vi.fn();
+            const fill = vi.fn();
+            (mock.ctx as any).closePath = closePath;
+            (mock.ctx as any).fill = fill;
+
+            renderMaskShapesToOverlayCanvas(mock.ctx, [lasso], {
+                draftLassoPoints: [
+                    { x: 1, y: 1 },
+                    { x: 10, y: 1 },
+                    { x: 5, y: 10 },
+                ],
+            });
+            expect(closePath).toHaveBeenCalledTimes(2);
+            expect(fill).toHaveBeenCalledTimes(2);
+        });
+
+        it('dilates binary mask RGBA buffer using separable O(W*H) passes', () => {
+            const w = 5;
+            const h = 5;
+            const rgba = new Uint8ClampedArray(w * h * 4);
+            // Set center pixel (2,2) to white
+            const center = (2 * w + 2) * 4;
+            rgba[center] = 255;
+            rgba[center + 1] = 255;
+            rgba[center + 2] = 255;
+            rgba[center + 3] = 255;
+
+            dilateBinaryMaskRgba(rgba, w, h, 1);
+            // (1,1) through (3,3) should be white; (0,0) remains black
+            expect(rgba[(1 * w + 1) * 4]).toBe(255);
+            expect(rgba[(3 * w + 3) * 4]).toBe(255);
+            expect(rgba[0]).toBe(0);
+        });
+
+        it('inverts binary mask pixels in exportBinaryMaskDataUrl', () => {
+            const allBlack = new Uint8ClampedArray([0, 0, 0, 255]);
+            const originalCreateElement = document.createElement.bind(document);
+            const spy = vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+                if (tagName === 'canvas') {
+                    const ctxMock = createMockCanvasContext({ pixels: new Uint8ClampedArray(allBlack) });
+                    (ctxMock.ctx as any).putImageData = vi.fn();
+                    return {
+                        width: 0,
+                        height: 0,
+                        getContext: () => ctxMock.ctx,
+                        toDataURL: () => 'data:image/png;base64,INVERTED',
+                    } as unknown as HTMLCanvasElement;
+                }
+                return originalCreateElement(tagName);
+            });
+            try {
+                const res = exportBinaryMaskDataUrl(
+                    1,
+                    1,
+                    [{ kind: 'rect', x: 0, y: 0, width: 10, height: 10, color: '#ff3232' }],
+                    { invertMask: true },
+                );
+                expect(res).toBe('data:image/png;base64,INVERTED');
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        it('exports moved selection pair, flattened layers PNG, and revolve hard mask pair', () => {
+            const originalCreateElement = document.createElement.bind(document);
+            const spy = vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+                if (tagName === 'canvas') {
+                    const ctxMock = createMockCanvasContext({
+                        pixels: new Uint8ClampedArray(16 * 16 * 4),
+                    });
+                    (ctxMock.ctx as any).putImageData = vi.fn();
+                    (ctxMock.ctx as any).createImageData = vi.fn((w: number, h: number) => ({
+                        data: new Uint8ClampedArray(w * h * 4),
+                        width: w,
+                        height: h,
+                    }));
+                    (ctxMock.ctx as any).arc = vi.fn();
+                    (ctxMock.ctx as any).fill = vi.fn();
+                    return {
+                        width: 0,
+                        height: 0,
+                        getContext: () => ctxMock.ctx,
+                        toDataURL: () => 'data:image/png;base64,PAIR',
+                    } as unknown as HTMLCanvasElement;
+                }
+                return originalCreateElement(tagName);
+            });
+            try {
+                const moved = exportMovedSelectionHardMaskPair({
+                    img: {} as CanvasImageSource,
+                    width: 16,
+                    height: 16,
+                    shapes: [{ kind: 'rect', x: 2, y: 2, width: 6, height: 6, color: '#ff3232' }],
+                    dx: 4,
+                    dy: 2,
+                    scale: 1,
+                    dilationPx: 3,
+                });
+                expect(moved).toEqual({
+                    baseImageInput: 'data:image/png;base64,PAIR',
+                    maskImageInput: 'data:image/png;base64,PAIR',
+                });
+
+                const flat = exportFlattenedLayersDataUrl({
+                    layers: [
+                        { id: 'a', label: 'A', imageUrl: 'data:image/png;base64,A', mimeType: 'image/png', visible: true, opacity: 0.7, x: 5, y: -3, scale: 1.2, rotation: 15 },
+                        { id: 'b', label: 'B', imageUrl: 'data:image/png;base64,B', mimeType: 'image/png', visible: false },
+                    ],
+                    imagesById: { a: {} as CanvasImageSource, b: {} as CanvasImageSource },
+                    width: 16,
+                    height: 16,
+                });
+                expect(flat).toBe('data:image/png;base64,PAIR');
+
+                const revolve = exportRevolveHardMaskPair({
+                    cloud: {
+                        originalWidth: 16,
+                        originalHeight: 16,
+                        aspectRatio: 1,
+                        splats: [
+                            { x: 0, y: 0, z: 0, r: 255, g: 0, b: 0, a: 1, radius: 0.1 },
+                        ],
+                    },
+                    camera: { yaw: 20, pitch: 0 },
+                    width: 16,
+                    height: 16,
+                });
+                expect(revolve).toEqual({
+                    baseImageInput: 'data:image/png;base64,PAIR',
+                    maskImageInput: 'data:image/png;base64,PAIR',
+                });
+            } finally {
+                spy.mockRestore();
+            }
+        });
+
+        it('computes asymmetric outpaint handle drag updates', () => {
+            const expanded = applyAsymmetricOutpaintHandleDrag({
+                handle: 'e',
+                dxContent: 200,
+                dyContent: 0,
+                frameDims: { w: 500, h: 500 },
+                imgTransform: { x: 0, y: 0, scale: 1, rotation: 0 },
+            });
+            expect(expanded.frameDims).toEqual({ w: 700, h: 500 });
+            expect(expanded.imgTransform.x).toBe(-100);
+            expect(expanded.closestRatio).toBeDefined();
+
+            const corner = applyAsymmetricOutpaintHandleDrag({
+                handle: 'nw',
+                dxContent: -100,
+                dyContent: -50,
+                frameDims: { w: 400, h: 400 },
+                imgTransform: { x: 0, y: 0, scale: 1, rotation: 0 },
+            });
+            expect(corner.frameDims).toEqual({ w: 500, h: 450 });
+            expect(corner.imgTransform.x).toBe(50);
+            expect(corner.imgTransform.y).toBe(25);
+
+            const clampedHuge = applyAsymmetricOutpaintHandleDrag({
+                handle: 'se',
+                dxContent: 50000,
+                dyContent: 50000,
+                frameDims: { w: 400, h: 400 },
+                imgTransform: { x: 0, y: 0, scale: 1, rotation: 0 },
+            });
+            expect(clampedHuge.frameDims.w).toBe(8192);
+            expect(clampedHuge.frameDims.h).toBe(8192);
+        });
+
+        it('applies opacity and skips hidden layers in exportFlattenedLayersDataUrl, returns null from exportRevolveHardMaskPair when fully covered, and dilates overlay/composite masks', () => {
+            const originalCreateElement = document.createElement.bind(document);
+            const drawCalls: Array<{ alpha: number }> = [];
+            let currentAlpha = 1;
+            let forceAllCovered = true;
+            const createdContexts: Array<{ putImageData: ReturnType<typeof vi.fn>; drawImage: ReturnType<typeof vi.fn> }> = [];
+
+            const spy = vi.spyOn(document, 'createElement').mockImplementation((tagName: string) => {
+                if (tagName === 'canvas') {
+                    const ctxMock = createMockCanvasContext({
+                        pixels: (() => {
+                            const buf = new Uint8ClampedArray(8 * 8 * 4);
+                            if (forceAllCovered) {
+                                for (let i = 0; i < buf.length; i += 4) {
+                                    buf[i] = 255;
+                                    buf[i + 1] = 255;
+                                    buf[i + 2] = 255;
+                                    buf[i + 3] = 255;
+                                }
+                            }
+                            return buf;
+                        })(),
+                    });
+                    const putImageData = vi.fn();
+                    (ctxMock.ctx as unknown as Record<string, unknown>).putImageData = putImageData;
+                    (ctxMock.ctx as unknown as Record<string, unknown>).createImageData = vi.fn((w: number, h: number) => ({
+                        data: new Uint8ClampedArray(w * h * 4),
+                        width: w,
+                        height: h,
+                    }));
+                    (ctxMock.ctx as unknown as Record<string, unknown>).arc = vi.fn();
+                    (ctxMock.ctx as unknown as Record<string, unknown>).fill = vi.fn();
+                    Object.defineProperty(ctxMock.ctx, 'globalAlpha', {
+                        configurable: true,
+                        get: () => currentAlpha,
+                        set: (v: number) => {
+                            currentAlpha = v;
+                        },
+                    });
+                    ctxMock.drawImage.mockImplementation(() => {
+                        drawCalls.push({ alpha: currentAlpha });
+                    });
+                    createdContexts.push({ putImageData, drawImage: ctxMock.drawImage });
+                    return {
+                        width: 0,
+                        height: 0,
+                        getContext: () => ctxMock.ctx,
+                        toDataURL: () => 'data:image/png;base64,TEST',
+                    } as unknown as HTMLCanvasElement;
+                }
+                return originalCreateElement(tagName);
+            });
+
+            try {
+                // Hidden layer skipped, visible layer drawn with opacity 0.4
+                exportFlattenedLayersDataUrl({
+                    layers: [
+                        { id: 'v1', label: 'Visible', imageUrl: 'data:image/png;base64,V1', mimeType: 'image/png', visible: true, opacity: 0.4 },
+                        { id: 'h1', label: 'Hidden', imageUrl: 'data:image/png;base64,H1', mimeType: 'image/png', visible: false, opacity: 1 },
+                    ],
+                    imagesById: { v1: {} as CanvasImageSource, h1: {} as CanvasImageSource },
+                    width: 8,
+                    height: 8,
+                });
+                expect(drawCalls).toEqual([{ alpha: 0.4 }]);
+
+                // Fully covered revolve coverage returns null
+                const fullyCovered = exportRevolveHardMaskPair({
+                    cloud: {
+                        originalWidth: 8,
+                        originalHeight: 8,
+                        aspectRatio: 1,
+                        splats: [{ x: 0, y: 0, z: 0, r: 255, g: 0, b: 0, a: 1, radius: 0.5 }],
+                    },
+                    camera: { yaw: 0, pitch: 0 },
+                    width: 8,
+                    height: 8,
+                });
+                expect(fullyCovered).toBeNull();
+
+                // Dilation executes putImageData on both overlay and composite paths
+                forceAllCovered = false;
+                const overlayMock = createMockCanvasContext();
+                renderMaskShapesToOverlayCanvas(
+                    overlayMock.ctx,
+                    [{ kind: 'rect', x: 1, y: 1, width: 4, height: 4, color: '#ff3232' }],
+                    { dilationPx: 2, width: 8, height: 8 },
+                );
+                const compMock = createMockCanvasContext();
+                renderMaskShapesToCompositeCanvas(
+                    compMock.ctx,
+                    {} as CanvasImageSource,
+                    8,
+                    8,
+                    [{ kind: 'rect', x: 1, y: 1, width: 4, height: 4, color: '#ff3232' }],
+                    { dilationPx: 2 },
+                );
+                const totalPutCalls = createdContexts.reduce((sum, c) => sum + c.putImageData.mock.calls.length, 0);
+                expect(totalPutCalls).toBeGreaterThanOrEqual(2);
+            } finally {
+                spy.mockRestore();
+            }
         });
     });
 });

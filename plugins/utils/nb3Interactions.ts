@@ -53,7 +53,27 @@ const VALID_NB3_TASKS = new Set<Nb3StudioTask>([
     'layer_decomposition',
     'transparent_cutout',
     'svg_layering',
+    'dense_perception',
 ]);
+
+const SAFE_INTERACTION_ID_PATTERN = /^[A-Za-z0-9._:-]{1,256}$/;
+
+const TASKS_WITHOUT_PREVIOUS_INTERACTION = new Set<Nb3StudioTask>([
+    'upscale',
+    'svg_layering',
+    'dense_perception',
+]);
+
+function normalizeValidPreviousInteractionId(raw: unknown): string | undefined {
+    if (typeof raw !== 'string') {
+        return undefined;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed || !SAFE_INTERACTION_ID_PATTERN.test(trimmed)) {
+        return undefined;
+    }
+    return trimmed;
+}
 
 export type Nb3StudioBodyLike = {
     prompt?: string;
@@ -351,6 +371,16 @@ export function validateNb3StudioRequest(
         };
     }
 
+    if (studioRequest.previousInteractionId !== undefined && studioRequest.previousInteractionId !== null) {
+        if (typeof studioRequest.previousInteractionId !== 'string') {
+            return { status: 400, error: 'previousInteractionId must be a string.' };
+        }
+        const trimmedPrevId = studioRequest.previousInteractionId.trim();
+        if (trimmedPrevId.length > 0 && !SAFE_INTERACTION_ID_PATTERN.test(trimmedPrevId)) {
+            return { status: 400, error: 'Invalid previousInteractionId format.' };
+        }
+    }
+
     const baseInput = getBaseImageInput(body);
 
     if (studioRequest.task === 'hard_mask_edit') {
@@ -469,6 +499,28 @@ export function validateNb3StudioRequest(
         return null;
     }
 
+    if (studioRequest.task === 'dense_perception') {
+        if (!baseInput) {
+            return { status: 400, error: 'dense_perception requires a baseImageInput.' };
+        }
+        if (
+            studioRequest.perceptionMode !== undefined &&
+            studioRequest.perceptionMode !== 'depth' &&
+            studioRequest.perceptionMode !== 'normals'
+        ) {
+            return { status: 400, error: 'dense_perception perceptionMode must be "depth" or "normals".' };
+        }
+        try {
+            const resolvedBase = resolveInlineImageInput(baseInput, resolvedDir);
+            if (!ALLOWED_NB3_INPUT_IMAGE_MIMES.has(resolvedBase.mimeType.toLowerCase().split(';')[0].trim())) {
+                return { status: 400, error: `Unsupported dense_perception base image MIME type: ${resolvedBase.mimeType}.` };
+            }
+        } catch (error: unknown) {
+            return { status: 400, error: getErrorMessage(error, 'Failed to resolve dense_perception base image input.') };
+        }
+        return null;
+    }
+
     if (studioRequest.task === 'svg_layering') {
         if (baseInput) {
             try {
@@ -509,6 +561,52 @@ function buildNb3InteractionPayload(
     const aspectRatio = typeof body.aspectRatio === 'string' && body.aspectRatio.trim() ? body.aspectRatio.trim() : undefined;
     const baseInput = getBaseImageInput(body);
     const trimmedPrompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+
+    const validPreviousInteractionId = !TASKS_WITHOUT_PREVIOUS_INTERACTION.has(task)
+        ? normalizeValidPreviousInteractionId(studioRequest.previousInteractionId)
+        : undefined;
+
+    const withPreviousInteraction = (payload: Record<string, unknown>): Record<string, unknown> =>
+        validPreviousInteractionId ? { ...payload, previous_interaction_id: validPreviousInteractionId } : payload;
+
+    if (task === 'dense_perception') {
+        const resolvedBase = resolveInlineImageInput(baseInput!, resolvedDir);
+        const perceptionMode = studioRequest.perceptionMode === 'normals' ? 'normals' : 'depth';
+        const perceptionPrompt =
+            perceptionMode === 'normals'
+                ? 'Output a dense, pixel-aligned tangent-space surface normal map of this image encoded in standard RGB (R=X, G=Y, B=Z) with no text, overlays, or borders.'
+                : 'Output a dense, pixel-aligned monocular grayscale depth map of this image where pure white (255) is closest to the camera and pure black (0) is furthest, with no text, overlays, or borders.';
+        const interactionBody: Record<string, unknown> = {
+            model: NB3_MODEL_ID,
+            input: [
+                {
+                    type: 'image',
+                    mime_type: resolvedBase.mimeType,
+                    data: resolvedBase.data,
+                },
+                {
+                    type: 'text',
+                    text: perceptionPrompt,
+                },
+            ],
+            response_modalities: ['image'],
+            generation_config: {
+                thinking_level: 'medium',
+            },
+            response_format: {
+                type: 'image',
+                mime_type: 'image/png',
+                image_size: '1K',
+            },
+        };
+        return {
+            interactionBody,
+            resolvedResponseModalities: ['IMAGE'],
+            effectiveThinkingLevel: 'medium',
+            shouldIncludeThoughts: false,
+            task,
+        };
+    }
 
     if (task === 'upscale') {
         const resolvedBase = resolveInlineImageInput(baseInput!, resolvedDir);
@@ -591,7 +689,7 @@ function buildNb3InteractionPayload(
             },
         };
         return {
-            interactionBody,
+            interactionBody: withPreviousInteraction(interactionBody),
             resolvedResponseModalities: wantsText ? ['TEXT', 'IMAGE'] : ['IMAGE'],
             effectiveThinkingLevel,
             shouldIncludeThoughts,
@@ -630,7 +728,7 @@ function buildNb3InteractionPayload(
             },
         };
         return {
-            interactionBody,
+            interactionBody: withPreviousInteraction(interactionBody),
             resolvedResponseModalities: ['TEXT', 'IMAGE'],
             effectiveThinkingLevel: 'high',
             shouldIncludeThoughts,
@@ -669,7 +767,7 @@ function buildNb3InteractionPayload(
             },
         };
         return {
-            interactionBody,
+            interactionBody: withPreviousInteraction(interactionBody),
             resolvedResponseModalities: ['IMAGE'],
             effectiveThinkingLevel,
             shouldIncludeThoughts,
@@ -786,8 +884,12 @@ function extractNb3InteractionResponse(
 ): {
     extracted: ExtractedGeneratedContent;
     rawResponseForUsage: { usageMetadata?: Record<string, number> };
+    interactionId?: string;
 } {
     const record = (interaction && typeof interaction === 'object' ? interaction : {}) as Record<string, unknown>;
+    const rawInteractionId = typeof record.id === 'string' ? record.id.trim() : '';
+    const interactionId =
+        rawInteractionId.length > 0 && SAFE_INTERACTION_ID_PATTERN.test(rawInteractionId) ? rawInteractionId : undefined;
     const resultParts: ResultPart[] = [];
     const textPieces: string[] = [];
     const thoughtPieces: string[] = [];
@@ -937,6 +1039,7 @@ function extractNb3InteractionResponse(
             extractionIssue: imageEntries.length === 0 ? 'no-image-data' : undefined,
         },
         rawResponseForUsage: usageMetadata ? { usageMetadata } : {},
+        interactionId,
     };
 }
 
@@ -952,6 +1055,7 @@ export async function executeNb3StudioInteraction(args: {
     effectiveThinkingLevel: InteractionThinkingLevel;
     shouldIncludeThoughts: boolean;
     task: Nb3StudioTask;
+    interactionId?: string;
 }> {
     const { ai, body, resolvedDir, abortSignal } = args;
     const { interactionBody, resolvedResponseModalities, effectiveThinkingLevel, shouldIncludeThoughts, task } =
@@ -1026,7 +1130,7 @@ export async function executeNb3StudioInteraction(args: {
         }
     }
 
-    const { extracted, rawResponseForUsage } = extractNb3InteractionResponse(rawInteraction, task);
+    const { extracted, rawResponseForUsage, interactionId } = extractNb3InteractionResponse(rawInteraction, task);
     return {
         extracted,
         rawResponseForUsage,
@@ -1034,5 +1138,353 @@ export async function executeNb3StudioInteraction(args: {
         effectiveThinkingLevel,
         shouldIncludeThoughts,
         task,
+        interactionId,
+    };
+}
+
+function isAsyncIterable(value: unknown): value is AsyncIterable<unknown> {
+    return Boolean(
+        value &&
+            typeof value === 'object' &&
+            Symbol.asyncIterator in (value as object) &&
+            typeof (value as { [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === 'function',
+    );
+}
+
+export type Nb3InteractionStreamDeltaEvent =
+    | {
+          type: 'part';
+          part: ResultPart;
+      }
+    | {
+          type: 'complete';
+          extracted: ExtractedGeneratedContent;
+          rawResponseForUsage: { usageMetadata?: Record<string, number> };
+          interactionId?: string;
+      };
+
+async function* parseSseEventStream(
+    body: ReadableStream<Uint8Array>,
+    abortSignal?: AbortSignal,
+): AsyncGenerator<Record<string, unknown>, void, unknown> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let streamDone = false;
+
+    try {
+        while (true) {
+            if (abortSignal?.aborted) {
+                throw new Error('ABORTED');
+            }
+            const { done, value } = await reader.read();
+            if (done) {
+                streamDone = true;
+                break;
+            }
+            buffer += decoder.decode(value, { stream: true });
+
+            while (true) {
+                const boundaryMatch = buffer.match(/\r?\n\r?\n/);
+                if (!boundaryMatch || boundaryMatch.index === undefined) {
+                    break;
+                }
+                const block = buffer.slice(0, boundaryMatch.index);
+                buffer = buffer.slice(boundaryMatch.index + boundaryMatch[0].length);
+
+                const dataLines = block
+                    .split(/\r?\n/)
+                    .filter((line) => line.startsWith('data:'))
+                    .map((line) => line.slice(5).trim());
+                if (dataLines.length === 0) continue;
+                const payload = dataLines.join('\n').trim();
+                if (!payload || payload === '[DONE]') continue;
+                try {
+                    const parsed = JSON.parse(payload);
+                    if (parsed && typeof parsed === 'object') {
+                        yield parsed as Record<string, unknown>;
+                    }
+                } catch {
+                    // Ignore malformed SSE comment/keepalive JSON chunks
+                }
+            }
+        }
+        const trailing = `${buffer}${decoder.decode()}`.trim();
+        if (trailing) {
+            const dataLines = trailing
+                .split(/\r?\n/)
+                .filter((line) => line.startsWith('data:'))
+                .map((line) => line.slice(5).trim());
+            const payload = dataLines.join('\n').trim();
+            if (payload && payload !== '[DONE]') {
+                try {
+                    const parsed = JSON.parse(payload);
+                    if (parsed && typeof parsed === 'object') {
+                        yield parsed as Record<string, unknown>;
+                    }
+                } catch {
+                    // Ignore malformed trailing SSE chunk
+                }
+            }
+        }
+    } finally {
+        if (!streamDone) {
+            await reader.cancel().catch(() => {});
+        }
+        reader.releaseLock();
+    }
+}
+
+export async function executeNb3StudioInteractionStream(args: {
+    ai: GoogleGenAI;
+    body: Nb3StudioBodyLike;
+    resolvedDir: string;
+    abortSignal?: AbortSignal;
+    onPart: (part: ResultPart) => void;
+}): Promise<{
+    extracted: ExtractedGeneratedContent;
+    rawResponseForUsage: { usageMetadata?: Record<string, number> };
+    resolvedResponseModalities: string[];
+    effectiveThinkingLevel: InteractionThinkingLevel;
+    shouldIncludeThoughts: boolean;
+    task: Nb3StudioTask;
+    interactionId?: string;
+    streamedPartCount: number;
+}> {
+    const { ai, body, resolvedDir, abortSignal, onPart } = args;
+    const { interactionBody, resolvedResponseModalities, effectiveThinkingLevel, shouldIncludeThoughts, task } =
+        buildNb3InteractionPayload(body, resolvedDir);
+
+    const interactionsClient = (ai as unknown as {
+        interactions?: {
+            create?: (params: Record<string, unknown>, options?: Record<string, unknown>) => Promise<unknown>;
+        };
+    }).interactions;
+
+    let sequence = 0;
+    let streamedPartCount = 0;
+    let completedInteraction: unknown = null;
+    let lastInteractionId: string | undefined;
+    const streamedParts: ResultPart[] = [];
+    const thoughtChunks: string[] = [];
+    const textChunks: string[] = [];
+
+    const handleStreamEvent = (event: Record<string, unknown>) => {
+        const eventType = typeof event.type === 'string' ? event.type : '';
+        if (typeof event.id === 'string') {
+            const candidateId = event.id.trim();
+            if (candidateId.length > 0 && SAFE_INTERACTION_ID_PATTERN.test(candidateId)) {
+                lastInteractionId = candidateId;
+            }
+        }
+        if (event.interaction && typeof event.interaction === 'object') {
+            const inter = event.interaction as Record<string, unknown>;
+            if (typeof inter.id === 'string') {
+                const candidateId = inter.id.trim();
+                if (candidateId.length > 0 && SAFE_INTERACTION_ID_PATTERN.test(candidateId)) {
+                    lastInteractionId = candidateId;
+                }
+            }
+        }
+
+        if (
+            eventType === 'error' ||
+            eventType === 'interaction.failed' ||
+            eventType === 'failed' ||
+            event.status === 'failed'
+        ) {
+            const errObj = event.error;
+            const rawMsg =
+                typeof errObj === 'string'
+                    ? errObj
+                    : errObj && typeof errObj === 'object' && typeof (errObj as { message?: unknown }).message === 'string'
+                      ? (errObj as { message: string }).message
+                      : typeof event.message === 'string'
+                        ? event.message
+                        : 'Nano Banana 3 Interactions stream failed.';
+            const statusCandidate =
+                errObj && typeof errObj === 'object'
+                    ? (errObj as { code?: unknown; status?: unknown }).code ??
+                      (errObj as { status?: unknown }).status
+                    : event.status_code ?? event.code;
+            const err = new Error(
+                sanitizeUpstreamErrorText(rawMsg) || 'Nano Banana 3 Interactions stream failed.',
+            ) as Error & { status?: number };
+            if (typeof statusCandidate === 'number' && Number.isFinite(statusCandidate)) {
+                err.status = statusCandidate;
+            }
+            throw err;
+        }
+
+        if (eventType === 'step.delta' || eventType === 'delta') {
+            const delta = (event.delta && typeof event.delta === 'object' ? event.delta : event) as Record<string, unknown>;
+            const stepType = typeof event.step_type === 'string' ? event.step_type : typeof delta.step_type === 'string' ? delta.step_type : '';
+            const deltaText =
+                typeof delta.thought === 'string'
+                    ? delta.thought
+                    : typeof delta.summary === 'string'
+                      ? delta.summary
+                      : typeof delta.text === 'string'
+                        ? delta.text
+                        : '';
+            if (deltaText) {
+                const isThought =
+                    stepType === 'thought' ||
+                    delta.type === 'thought' ||
+                    delta.type === 'thought_summary' ||
+                    typeof delta.thought === 'string';
+                if (isThought) {
+                    thoughtChunks.push(deltaText);
+                    const part: ResultPart = { sequence: sequence++, kind: 'thought-text', text: deltaText };
+                    streamedParts.push(part);
+                    onPart(part);
+                    streamedPartCount += 1;
+                } else {
+                    textChunks.push(deltaText);
+                    const part: ResultPart = { sequence: sequence++, kind: 'output-text', text: deltaText };
+                    streamedParts.push(part);
+                    onPart(part);
+                    streamedPartCount += 1;
+                }
+            }
+            return;
+        }
+
+        if (eventType === 'interaction.completed' || eventType === 'completed') {
+            completedInteraction = event.interaction ?? event;
+            return;
+        }
+
+        // If the stream yields full interaction objects directly (non-SSE fallback object)
+        if (Array.isArray(event.steps) || event.output_image || event.output_text) {
+            completedInteraction = event;
+        }
+    };
+
+    if (typeof interactionsClient?.create === 'function') {
+        const result = await interactionsClient.create(
+            {
+                api_version: 'v1beta',
+                ...interactionBody,
+                stream: true,
+            },
+            {
+                headers: { 'Api-Revision': NB3_API_REVISION },
+                timeout: NB3_REQUEST_TIMEOUT_MS,
+                ...(abortSignal ? { signal: abortSignal } : {}),
+            },
+        );
+
+        if (isAsyncIterable(result)) {
+            for await (const chunk of result) {
+                if (abortSignal?.aborted) {
+                    throw new Error('ABORTED');
+                }
+                if (chunk && typeof chunk === 'object') {
+                    handleStreamEvent(chunk as Record<string, unknown>);
+                }
+            }
+        } else {
+            completedInteraction = result;
+        }
+    } else {
+        const apiKey = getRegisteredClientSelection(ai)?.apiKey;
+        if (!apiKey) {
+            throw new Error('Missing API key for Nano Banana 3 v1beta Interactions stream request.');
+        }
+        if (abortSignal?.aborted) {
+            throw new Error('ABORTED');
+        }
+
+        const timeoutController = new AbortController();
+        const timeoutId = setTimeout(() => {
+            timeoutController.abort(new Error('Nano Banana 3 Interactions stream request timed out.'));
+        }, NB3_REQUEST_TIMEOUT_MS);
+        const onExternalAbort = () => {
+            timeoutController.abort(abortSignal?.reason ?? new Error('ABORTED'));
+        };
+        if (abortSignal) {
+            abortSignal.addEventListener('abort', onExternalAbort, { once: true });
+        }
+
+        try {
+            const response = await fetch(`${NB3_INTERACTIONS_ENDPOINT}?alt=sse`, {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    Accept: 'text/event-stream',
+                    'x-goog-api-key': apiKey,
+                    'Api-Revision': NB3_API_REVISION,
+                },
+                body: JSON.stringify({ ...interactionBody, stream: true }),
+                signal: timeoutController.signal,
+            });
+
+            if (!response.ok) {
+                const rawErrorText = await response.text().catch(() => '');
+                const sanitizedErrorText = sanitizeUpstreamErrorText(rawErrorText);
+                const err = new Error(
+                    sanitizedErrorText || `Nano Banana 3 Interactions stream failed with status ${response.status}.`,
+                ) as Error & { status?: number };
+                err.status = response.status;
+                throw err;
+            }
+
+            const contentType = (response.headers.get('content-type') || '').toLowerCase();
+            if (contentType.includes('text/event-stream') && response.body) {
+                for await (const sseEvent of parseSseEventStream(response.body, timeoutController.signal)) {
+                    handleStreamEvent(sseEvent);
+                }
+            } else {
+                completedInteraction = await response.json();
+            }
+        } finally {
+            clearTimeout(timeoutId);
+            abortSignal?.removeEventListener('abort', onExternalAbort);
+        }
+    }
+
+    const { extracted, rawResponseForUsage, interactionId } = extractNb3InteractionResponse(
+        completedInteraction || {},
+        task,
+    );
+
+    const mergedThoughts = extracted.thoughts || (thoughtChunks.length > 0 ? thoughtChunks.join('') : undefined);
+    const mergedText = extracted.text || (textChunks.length > 0 ? textChunks.join('') : undefined);
+
+    let mergedResultParts = extracted.resultParts;
+    if (streamedParts.length > 0) {
+        const hasStreamedThoughtText = streamedParts.some((p) => p.kind === 'thought-text');
+        const hasStreamedOutputText = streamedParts.some((p) => p.kind === 'output-text');
+        const finalParts = extracted.resultParts || [];
+        const combined: ResultPart[] = [...streamedParts];
+        let nextSeq = sequence;
+        for (const part of finalParts) {
+            if (part.kind === 'thought-text' && hasStreamedThoughtText) {
+                continue;
+            }
+            if (part.kind === 'output-text' && hasStreamedOutputText) {
+                continue;
+            }
+            combined.push({ ...part, sequence: nextSeq++ });
+        }
+        mergedResultParts = combined;
+    }
+
+    return {
+        extracted: {
+            ...extracted,
+            thoughts: mergedThoughts,
+            text: mergedText,
+            resultParts: mergedResultParts,
+            partCount: mergedResultParts ? mergedResultParts.length : extracted.partCount,
+        },
+        rawResponseForUsage,
+        resolvedResponseModalities,
+        effectiveThinkingLevel,
+        shouldIncludeThoughts,
+        task,
+        interactionId: interactionId ?? lastInteractionId,
+        streamedPartCount,
     };
 }

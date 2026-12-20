@@ -1,5 +1,22 @@
-import { ExecutionMode, ImageModel, OutputFormat, ThinkingLevel } from '../types';
+import { ExecutionMode, ImageModel, Nb3StudioTask, OutputFormat, ThinkingLevel } from '../types';
 import { IMAGE_MODELS, MODEL_CAPABILITIES } from './modelCapabilities';
+
+export const isNb3StudioStreamEligible = ({
+    model,
+    task,
+    includeThoughts,
+    batchSize,
+}: {
+    model?: ImageModel | string | null;
+    task?: Nb3StudioTask | string | null;
+    includeThoughts?: boolean;
+    batchSize?: number;
+}): boolean =>
+    model === 'gemini-nano-banana-3' &&
+    includeThoughts === true &&
+    (batchSize ?? 1) === 1 &&
+    task !== 'upscale' &&
+    task !== 'dense_perception';
 
 export type LiveProgressExecutionMode = Extract<ExecutionMode, 'single-turn' | 'chat-continuation'>;
 export type LiveProgressArtifactKind =

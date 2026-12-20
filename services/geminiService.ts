@@ -17,6 +17,7 @@ import {
 import {
     isLiveProgressFanOutEligibleRequest,
     isLiveProgressEligibleRequest,
+    isNb3StudioStreamEligible,
     LiveProgressStreamTruthSummary,
 } from '../utils/liveProgressCapabilities';
 import {
@@ -773,15 +774,20 @@ const delayWithAbort = async (delayMs: number, abortSignal?: AbortSignal): Promi
 };
 
 const shouldUseLiveProgressStream = (options: GenerateOptions, batchSize: number): boolean => {
-    if (options.nb3StudioRequest) {
-        return false;
-    }
     const effectiveThinking = resolveEffectiveGenerationThinking({
         model: options.model,
         thinkingLevel: options.thinkingLevel,
         includeThoughts: options.includeThoughts,
         optimizationMode: options.optimizationMode,
     });
+    if (options.nb3StudioRequest) {
+        return isNb3StudioStreamEligible({
+            model: options.model,
+            task: options.nb3StudioRequest.task,
+            includeThoughts: effectiveThinking.includeThoughts,
+            batchSize,
+        });
+    }
     return isLiveProgressEligibleRequest({
         model: options.model,
         executionMode: options.executionMode || 'single-turn',
@@ -2554,4 +2560,74 @@ export const uploadReferenceVideo = async (
     }
 
     return (await response.json()) as VideoUploadApiResponse;
+};
+
+export interface Nb3SegmentRequestBody {
+    imageDataUrl: string;
+    point?: { x: number; y: number } | null;
+    query?: string | null;
+    optimizationMode?: OptimizationMode;
+}
+
+export interface Nb3SegmentResponseObject {
+    label: string;
+    box2d: [number, number, number, number];
+    polygon: Array<[number, number]>;
+}
+
+export interface Nb3SegmentResponse {
+    objects: Nb3SegmentResponseObject[];
+    model?: string;
+}
+
+export const segmentEditorObjects = async (
+    body: Nb3SegmentRequestBody,
+    signal?: AbortSignal,
+): Promise<Nb3SegmentResponse> => {
+    return await fetchJson<Nb3SegmentResponse>(
+        '/api/images/segment',
+        {
+            method: 'POST',
+            headers: jsonHeaders,
+            body: JSON.stringify(body),
+            signal,
+        },
+        {
+            source: 'generation',
+            operation: 'NB3 object segmentation',
+            requestLabel: 'Segment editor objects',
+        },
+    );
+};
+
+export interface Nb3PerceptionRequestBody {
+    imageDataUrl: string;
+    mode: 'depth' | 'normals';
+}
+
+export interface Nb3PerceptionResponse {
+    imageUrl: string;
+    mimeType: string;
+    mode: 'depth' | 'normals';
+    interactionId?: string;
+}
+
+export const generateNb3PerceptionMap = async (
+    body: Nb3PerceptionRequestBody,
+    signal?: AbortSignal,
+): Promise<Nb3PerceptionResponse> => {
+    return await fetchJson<Nb3PerceptionResponse>(
+        '/api/images/nb3-perception',
+        {
+            method: 'POST',
+            headers: jsonHeaders,
+            body: JSON.stringify(body),
+            signal,
+        },
+        {
+            source: 'generation',
+            operation: 'NB3 dense perception',
+            requestLabel: `Generate NB3 ${body.mode} map`,
+        },
+    );
 };

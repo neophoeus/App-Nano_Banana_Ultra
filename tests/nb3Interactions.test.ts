@@ -560,13 +560,197 @@ describe('nb3Interactions', () => {
             expect(ok.json.metadata.tokenUsage.totalTokenCount).toBe(30);
 
             const streamHandler = routes.get('/api/images/generate-stream')!;
-            const streamRejected = await invokeGenerateRoute(streamHandler, {
-                model: 'gemini-nano-banana-3',
+            const streamInvalid = await invokeGenerateRoute(streamHandler, {
+                model: 'gemini-3.1-flash-image',
                 prompt: 'decompose',
                 nb3StudioRequest: { task: 'layer_decomposition', baseImageInput: pngUrl },
             });
-            expect(streamRejected.status).toBe(400);
-            expect(String(streamRejected.json.error)).toContain('/api/images/generate');
+            expect(streamInvalid.status).toBe(400);
+
+            const streamCreate = vi.fn().mockImplementation(async () => {
+                async function* gen() {
+                    yield {
+                        type: 'step.delta',
+                        id: 'inter_stream_99',
+                        step_type: 'thought',
+                        delta: { type: 'thought', text: 'Planning layers...' },
+                    };
+                    yield {
+                        type: 'interaction.completed',
+                        interaction: {
+                            id: 'inter_stream_99',
+                            steps: [
+                                {
+                                    type: 'model_output',
+                                    content: [
+                                        { type: 'image', mime_type: 'image/png', data: png.toString('base64') },
+                                    ],
+                                },
+                            ],
+                        },
+                    };
+                }
+                return gen();
+            });
+            const streamRoutes = new Map<string, (req: any, res: any) => Promise<void>>();
+            registerGenerateRoutes(
+                { use: (route: string, fn: any) => streamRoutes.set(route, fn) },
+                { getAIClient: () => ({ interactions: { create: streamCreate } }) as any, resolvedDir: process.cwd() },
+            );
+            const streamOkHandler = streamRoutes.get('/api/images/generate-stream')!;
+            const streamReq = new EventEmitter() as any;
+            streamReq.method = 'POST';
+            streamReq.headers = { 'content-type': 'application/json' };
+            streamReq.url = '/api/images/generate-stream';
+            streamReq.destroyed = false;
+            let streamText = '';
+            const streamRes = new EventEmitter() as any;
+            streamRes.writableEnded = false;
+            streamRes.destroyed = false;
+            streamRes.headersSent = false;
+            streamRes.setHeader = vi.fn();
+            streamRes.writeHead = vi.fn(() => {
+                streamRes.headersSent = true;
+            });
+            streamRes.write = vi.fn((chunk: string | Buffer) => {
+                streamText += chunk.toString();
+                return true;
+            });
+            streamRes.end = vi.fn((chunk?: string | Buffer) => {
+                if (chunk) streamText += chunk.toString();
+                streamRes.writableEnded = true;
+            });
+            const streamPromise = streamOkHandler(streamReq, streamRes);
+            setImmediate(() => {
+                streamReq.emit(
+                    'data',
+                    Buffer.from(
+                        JSON.stringify({
+                            model: 'gemini-nano-banana-3',
+                            prompt: 'decompose',
+                            includeThoughts: true,
+                            nb3StudioRequest: { task: 'layer_decomposition', baseImageInput: pngUrl },
+                        }),
+                    ),
+                );
+                streamReq.emit('end');
+            });
+            await streamPromise;
+            const ndjsonEvents = streamText
+                .trim()
+                .split('\n')
+                .filter(Boolean)
+                .map((line) => JSON.parse(line));
+            expect(ndjsonEvents.map((e: any) => e.type)).toEqual(['start', 'result-part', 'complete']);
+            expect(ndjsonEvents[1].part).toMatchObject({ kind: 'thought-text', text: 'Planning layers...' });
+            expect(ndjsonEvents[2].response.sessionHints.nb3InteractionId).toBe('inter_stream_99');
+
+            // Ineligible stream requests (upscale or includeThoughts: false) must return HTTP 400
+            const streamUpscaleRejected = await invokeGenerateRoute(streamOkHandler, {
+                model: 'gemini-nano-banana-3',
+                includeThoughts: true,
+                nb3StudioRequest: { task: 'upscale', baseImageInput: pngUrl },
+            });
+            expect(streamUpscaleRejected.status).toBe(400);
+
+            const streamNoThoughtsRejected = await invokeGenerateRoute(streamOkHandler, {
+                model: 'gemini-nano-banana-3',
+                includeThoughts: false,
+                nb3StudioRequest: { task: 'layer_decomposition', baseImageInput: pngUrl },
+            });
+            expect(streamNoThoughtsRejected.status).toBe(400);
+
+            // Validate previousInteractionId HTTP 400 on hard_mask_edit and layer_decomposition
+            expect(
+                validateNb3StudioRequest(
+                    'gemini-nano-banana-3',
+                    {
+                        nb3StudioRequest: {
+                            task: 'hard_mask_edit',
+                            baseImageInput: pngUrl,
+                            maskImageInput: pngUrl,
+                            previousInteractionId: 'bad id with spaces;drop',
+                        },
+                    },
+                    process.cwd(),
+                )?.status,
+            ).toBe(400);
+            expect(
+                validateNb3StudioRequest(
+                    'gemini-nano-banana-3',
+                    {
+                        nb3StudioRequest: {
+                            task: 'layer_decomposition',
+                            baseImageInput: pngUrl,
+                            previousInteractionId: 999 as unknown as string,
+                        },
+                    },
+                    process.cwd(),
+                )?.status,
+            ).toBe(400);
+        });
+
+        it('forwards previous_interaction_id on hard_mask_edit, strips it on svg_layering/upscale/dense_perception, and supports dense_perception', async () => {
+            const png = createSyntheticRgbaPng(4, 4, Array(16).fill([10, 20, 30, 255]));
+            const pngUrl = `data:image/png;base64,${png.toString('base64')}`;
+            const create = vi.fn().mockResolvedValue({
+                id: 'inter_out_1',
+                output_image: { mime_type: 'image/png', data: png.toString('base64') },
+            });
+            const ai = { interactions: { create } } as any;
+
+            const editRes = await executeNb3StudioInteraction({
+                ai,
+                body: {
+                    model: 'gemini-nano-banana-3',
+                    prompt: 'refine',
+                    nb3StudioRequest: {
+                        task: 'hard_mask_edit',
+                        baseImageInput: pngUrl,
+                        maskImageInput: pngUrl,
+                        previousInteractionId: 'inter_prev_7',
+                    },
+                },
+                resolvedDir: process.cwd(),
+            });
+            expect(create.mock.calls[0][0].previous_interaction_id).toBe('inter_prev_7');
+            expect(editRes.interactionId).toBe('inter_out_1');
+
+            await executeNb3StudioInteraction({
+                ai,
+                body: {
+                    model: 'gemini-nano-banana-3',
+                    prompt: 'vectorize',
+                    nb3StudioRequest: {
+                        task: 'svg_layering',
+                        baseImageInput: pngUrl,
+                        previousInteractionId: 'inter_prev_7',
+                    },
+                },
+                resolvedDir: process.cwd(),
+            });
+            expect(create.mock.calls[1][0].previous_interaction_id).toBeUndefined();
+
+            await executeNb3StudioInteraction({
+                ai,
+                body: {
+                    model: 'gemini-nano-banana-3',
+                    nb3StudioRequest: {
+                        task: 'dense_perception',
+                        baseImageInput: pngUrl,
+                        perceptionMode: 'normals',
+                        previousInteractionId: 'inter_prev_7',
+                    },
+                },
+                resolvedDir: process.cwd(),
+            });
+            expect(create.mock.calls[2][0].previous_interaction_id).toBeUndefined();
+            expect(create.mock.calls[2][0].response_format).toEqual({
+                type: 'image',
+                mime_type: 'image/png',
+                image_size: '1K',
+            });
+            expect(create.mock.calls[2][0].input[1].text).toContain('normal map');
         });
 
         it('rejects non-string maskImageInput / prompt with 400, bounds oversized PNG IHDR safely, and filters untrusted output MIME types', async () => {
@@ -698,6 +882,56 @@ describe('nb3Interactions', () => {
             } finally {
                 fetchSpy.mockRestore();
             }
+        });
+
+        it('throws sanitized error on SSE error events and avoids duplicate thought-text parts after streaming', async () => {
+            const { executeNb3StudioInteractionStream } = await import('../plugins/utils/nb3Interactions');
+            const png = createSyntheticRgbaPng(4, 4, Array(16).fill([10, 20, 30, 255]));
+            const pngUrl = `data:image/png;base64,${png.toString('base64')}`;
+
+            const errCreate = vi.fn().mockImplementation(async () => {
+                async function* gen() {
+                    yield { type: 'error', error: { code: 503, message: 'backend\x07overloaded' } };
+                }
+                return gen();
+            });
+            await expect(
+                executeNb3StudioInteractionStream({
+                    ai: { interactions: { create: errCreate } } as any,
+                    body: { model: 'gemini-nano-banana-3', nb3StudioRequest: { task: 'layer_decomposition', baseImageInput: pngUrl } },
+                    resolvedDir: process.cwd(),
+                    onPart: () => {},
+                }),
+            ).rejects.toThrow('backend overloaded');
+
+            const dedupCreate = vi.fn().mockImplementation(async () => {
+                async function* gen() {
+                    yield { type: 'step.delta', step_type: 'thought', delta: { type: 'thought', text: 'Step A ' } };
+                    yield { type: 'step.delta', step_type: 'thought', delta: { type: 'thought', text: 'Step B' } };
+                    yield {
+                        type: 'interaction.completed',
+                        interaction: {
+                            id: 'inter_dedup_1',
+                            steps: [
+                                { type: 'thought', summary: 'Step A Step B' },
+                                { type: 'model_output', content: [{ type: 'image', mime_type: 'image/png', data: png.toString('base64') }] },
+                            ],
+                        },
+                    };
+                }
+                return gen();
+            });
+            const emitted: unknown[] = [];
+            const res = await executeNb3StudioInteractionStream({
+                ai: { interactions: { create: dedupCreate } } as any,
+                body: { model: 'gemini-nano-banana-3', nb3StudioRequest: { task: 'layer_decomposition', baseImageInput: pngUrl } },
+                resolvedDir: process.cwd(),
+                onPart: (p) => emitted.push(p),
+            });
+            expect(emitted).toHaveLength(2);
+            const thoughtParts = (res.extracted.resultParts || []).filter((p) => p.kind === 'thought-text');
+            expect(thoughtParts).toHaveLength(2);
+            expect(res.extracted.imageUrl).toContain('data:image/png;base64,');
         });
     });
 });

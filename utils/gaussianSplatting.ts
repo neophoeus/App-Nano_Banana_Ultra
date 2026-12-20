@@ -393,6 +393,171 @@ export const DENSITY_MAP = {
 export interface PointCloudGenerationOptions {
     /** Target sample resolution along the longest axis (e.g. 192 for draft, 256 for standard, 320 for high, 384 for submission) */
     sampleDensity?: 'draft' | 'standard' | 'high' | 'submission' | number;
+    /** Optional external neural depth map (ImageData luminance 0..255 or Float32Array disparity in [-0.5, 0.5]) */
+    externalDepthMap?: ImageData | Float32Array;
+    /** Optional external neural surface normal map (ImageData RGB 0..255 or Float32Array [nx,ny,nz] triples) */
+    externalNormalMap?: ImageData | Float32Array;
+}
+
+/**
+ * Decodes an ImageData depth map (luminance 0..255) into a Float32Array disparity field in [-0.5, 0.5]
+ * using bilinear resampling to (targetWidth, targetHeight).
+ */
+export const decodeDepthImageDataToField = (
+    depthImageData: ImageData,
+    targetWidth: number,
+    targetHeight: number,
+): Float32Array => {
+    const outW = Math.max(1, Math.round(targetWidth));
+    const outH = Math.max(1, Math.round(targetHeight));
+    const result = new Float32Array(outW * outH);
+    const srcW = depthImageData.width;
+    const srcH = depthImageData.height;
+    const srcData = depthImageData.data;
+
+    if (srcW <= 0 || srcH <= 0 || srcData.length < srcW * srcH * 4) {
+        return result;
+    }
+
+    const sampleLum = (x: number, y: number): number => {
+        const cx = Math.max(0, Math.min(srcW - 1, x));
+        const cy = Math.max(0, Math.min(srcH - 1, y));
+        const idx = (cy * srcW + cx) * 4;
+        return (0.299 * srcData[idx] + 0.587 * srcData[idx + 1] + 0.114 * srcData[idx + 2]) / 255;
+    };
+
+    for (let y = 0; y < outH; y++) {
+        const sy = outH > 1 ? (y / (outH - 1)) * (srcH - 1) : 0;
+        const y0 = Math.floor(sy);
+        const y1 = Math.min(srcH - 1, y0 + 1);
+        const fy = sy - y0;
+
+        for (let x = 0; x < outW; x++) {
+            const sx = outW > 1 ? (x / (outW - 1)) * (srcW - 1) : 0;
+            const x0 = Math.floor(sx);
+            const x1 = Math.min(srcW - 1, x0 + 1);
+            const fx = sx - x0;
+
+            const l00 = sampleLum(x0, y0);
+            const l10 = sampleLum(x1, y0);
+            const l01 = sampleLum(x0, y1);
+            const l11 = sampleLum(x1, y1);
+            const top = l00 + (l10 - l00) * fx;
+            const bottom = l01 + (l11 - l01) * fx;
+            const lum = top + (bottom - top) * fy;
+
+            result[y * outW + x] = Math.max(-0.5, Math.min(0.5, lum - 0.5));
+        }
+    }
+
+    return result;
+};
+
+/**
+ * Decodes an ImageData RGB normal map (0..255) into normalized (nx, ny, nz) vectors
+ * resampled to (targetWidth, targetHeight).
+ */
+export const decodeNormalImageDataToVectors = (
+    normalImageData: ImageData,
+    targetWidth: number,
+    targetHeight: number,
+): Float32Array => {
+    const outW = Math.max(1, Math.round(targetWidth));
+    const outH = Math.max(1, Math.round(targetHeight));
+    const result = new Float32Array(outW * outH * 3);
+    const srcW = normalImageData.width;
+    const srcH = normalImageData.height;
+    const srcData = normalImageData.data;
+
+    if (srcW <= 0 || srcH <= 0 || srcData.length < srcW * srcH * 4) {
+        return result;
+    }
+
+    for (let y = 0; y < outH; y++) {
+        const sy = outH > 1 ? (y / (outH - 1)) * (srcH - 1) : 0;
+        const y0 = Math.floor(sy);
+        const y1 = Math.min(srcH - 1, y0 + 1);
+        const fy = sy - y0;
+
+        for (let x = 0; x < outW; x++) {
+            const sx = outW > 1 ? (x / (outW - 1)) * (srcW - 1) : 0;
+            const x0 = Math.floor(sx);
+            const x1 = Math.min(srcW - 1, x0 + 1);
+            const fx = sx - x0;
+
+            const i00 = (y0 * srcW + x0) * 4;
+            const i10 = (y0 * srcW + x1) * 4;
+            const i01 = (y1 * srcW + x0) * 4;
+            const i11 = (y1 * srcW + x1) * 4;
+
+            const sampleChannel = (offset: number): number => {
+                const top = srcData[i00 + offset] + (srcData[i10 + offset] - srcData[i00 + offset]) * fx;
+                const bottom = srcData[i01 + offset] + (srcData[i11 + offset] - srcData[i01 + offset]) * fx;
+                return (top + (bottom - top) * fy) / 127.5 - 1.0;
+            };
+
+            const nx = sampleChannel(0);
+            const ny = sampleChannel(1);
+            const nz = sampleChannel(2);
+            const len = Math.hypot(nx, ny, nz);
+            const outIdx = (y * outW + x) * 3;
+            if (len > 1e-5) {
+                result[outIdx] = nx / len;
+                result[outIdx + 1] = ny / len;
+                result[outIdx + 2] = nz / len;
+            } else {
+                result[outIdx] = 0;
+                result[outIdx + 1] = 0;
+                result[outIdx + 2] = 1;
+            }
+        }
+    }
+
+    return result;
+};
+
+function resolveDepthFieldWithExternal(
+    data: Uint8ClampedArray,
+    width: number,
+    height: number,
+    externalDepthMap?: ImageData | Float32Array,
+): Float32Array {
+    if (externalDepthMap instanceof Float32Array) {
+        if (externalDepthMap.length === width * height) {
+            return externalDepthMap;
+        }
+    } else if (
+        externalDepthMap &&
+        typeof externalDepthMap === 'object' &&
+        'data' in externalDepthMap &&
+        externalDepthMap.width > 0 &&
+        externalDepthMap.height > 0
+    ) {
+        return decodeDepthImageDataToField(externalDepthMap, width, height);
+    }
+    return computeEdgeAwareDepthField(data, width, height);
+}
+
+function resolveNormalsWithExternal(
+    computedNormals: Float32Array,
+    width: number,
+    height: number,
+    externalNormalMap?: ImageData | Float32Array,
+): Float32Array {
+    if (externalNormalMap instanceof Float32Array) {
+        if (externalNormalMap.length === width * height * 3) {
+            return externalNormalMap;
+        }
+    } else if (
+        externalNormalMap &&
+        typeof externalNormalMap === 'object' &&
+        'data' in externalNormalMap &&
+        externalNormalMap.width > 0 &&
+        externalNormalMap.height > 0
+    ) {
+        return decodeNormalImageDataToVectors(externalNormalMap, width, height);
+    }
+    return computedNormals;
 }
 
 /**
@@ -404,8 +569,14 @@ export const buildGaussianPointCloud = (
 ): GaussianPointCloud => {
     const { data, width, height } = imageData;
     const aspect = width / Math.max(1, height);
-    const depthField = computeEdgeAwareDepthField(data, width, height);
-    const { normals, isEdge, depthGrads } = computeSurfaceNormalsAndDiscontinuity(depthField, width, height, aspect);
+    const depthField = resolveDepthFieldWithExternal(data, width, height, options.externalDepthMap);
+    const { normals: computedNormals, isEdge, depthGrads } = computeSurfaceNormalsAndDiscontinuity(
+        depthField,
+        width,
+        height,
+        aspect,
+    );
+    const normals = resolveNormalsWithExternal(computedNormals, width, height, options.externalNormalMap);
     const splats: GaussianSplat[] = [];
     const baseRadius = (1.45 / Math.max(width, height)) * 2;
 
@@ -480,9 +651,15 @@ export const createGaussianPointCloudFromImage = (
     const imgData = ctx.getImageData(0, 0, sampleW, sampleH);
     const data = imgData.data;
 
-    // Compute edge-aware disparity field & surface normals
-    const depthField = computeEdgeAwareDepthField(data, sampleW, sampleH);
-    const { normals, isEdge, depthGrads } = computeSurfaceNormalsAndDiscontinuity(depthField, sampleW, sampleH, aspect);
+    // Compute edge-aware disparity field & surface normals (or use external NB3 perception maps when provided)
+    const depthField = resolveDepthFieldWithExternal(data, sampleW, sampleH, options.externalDepthMap);
+    const { normals: computedNormals, isEdge, depthGrads } = computeSurfaceNormalsAndDiscontinuity(
+        depthField,
+        sampleW,
+        sampleH,
+        aspect,
+    );
+    const normals = resolveNormalsWithExternal(computedNormals, sampleW, sampleH, options.externalNormalMap);
 
     const splats: GaussianSplat[] = [];
     const baseRadius = (1.45 / Math.max(sampleW, sampleH)) * 2; // Slight overlap to prevent holes
